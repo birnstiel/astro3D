@@ -109,6 +109,28 @@ cmyk_palette = [
 ]
 
 
+def normalize(data, norm):
+    """Apply `norm` to `data` and return a plain array, NaN is replaced by 0.
+
+    For the common cases (`Normalize` and `LogNorm` with fixed limits and
+    `clip=True`) this computes the result directly with numpy, which is
+    faster than matplotlib's masked-array machinery and releases the GIL.
+    Any other norm is applied by matplotlib.
+    """
+    if type(norm) in (Normalize, LogNorm) and norm.clip and norm.scaled():
+        lo, hi = norm.vmin, norm.vmax
+        out = np.clip(data, lo, hi)
+        if type(norm) is LogNorm:
+            np.log10(out, out=out)
+            lo, hi = np.log10(lo), np.log10(hi)
+        out -= lo
+        out /= hi - lo
+    else:
+        out = np.array(norm(data))
+    out[np.isnan(out)] = 0.0
+    return out
+
+
 def density2color(iz, z2, f_interp, coords, norm, path, levels=None, sigmas=None, clip=None):
     """
     Computes the color density of one slice of the data (index `iz` within new z-grid `z2`).
@@ -195,8 +217,7 @@ def density2color(iz, z2, f_interp, coords, norm, path, levels=None, sigmas=None
     new_layer = f_interp(coords2).reshape(len(_y), len(_x))
 
     # normalize data
-    layer_norm = np.array(norm(new_layer))
-    layer_norm[np.isnan(layer_norm)] = 0.0
+    layer_norm = normalize(new_layer, norm)
 
     # clip if wanted
     if sigmas is None and len(np.array(clip)) == 2:
@@ -385,18 +406,37 @@ def layers2image(layer_dithered, path, iz, colors=None, f=None, bg=255):
         f = np.ones(n_level)
 
     # now replace the colors
-    im = []
+    # 1. material index of each pixel: 0 = empty, k = k-th material.
+    #    `dither_colors` assigns at most one material per pixel.
+    index = np.zeros(layer_dithered.shape[:2], dtype=np.intp)
+    for k in range(n_level):
+        index += (k + 1) * (layer_dithered[:, :, k] > 0)
 
-    old_colors = np.eye(n_level, dtype=int)
+    # 2. palette: row 0 is the background, then one row per color of each
+    #    material (a material can be a mix of several colors).
+    #    `row[k]` is the first palette row of the k-th material.
+    palette = [np.full(3, bg)]
+    row = [0]
+    for k in range(n_level):
+        row += [len(palette)]
+        if k < len(colors):
+            palette += list(np.array(colors[k], ndmin=2))
+        else:
+            palette += [np.zeros(3)]  # no color given: black
+    palette = np.array(palette).astype(np.uint8)
 
-    for col_o, col_n, _f in zip(old_colors, colors, f):
-        im += [color_replace(layer_dithered, col_o, col_n, f=_f)]
+    # 3. palette row of each pixel. For a mix of colors, each pixel of that
+    #    material randomly gets one of the colors with probabilities `f`.
+    pal_index = np.take(row, index)
+    for k in range(min(n_level, len(colors))):
+        fk = np.array(f[k], ndmin=1)
+        if len(fk) > 1:
+            mask = index == k + 1
+            choice = np.searchsorted(np.cumsum(fk), np.random.rand(mask.sum()))
+            pal_index[mask] += np.minimum(choice, len(fk) - 1)
 
-    # replace the background
-    bg = bg * np.ones(3, dtype=int)
-    im += [color_replace(layer_dithered, np.zeros(n_level, dtype=int), bg)]
-
-    im = np.array(im).sum(0).astype(np.uint8)
+    # 4. look up the colors
+    im = np.take(palette, pal_index, axis=0)
 
     # save as png
     if path is not None:
@@ -637,7 +677,8 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices
         norm = copy.copy(norm)
 
     if vmax is None:
-        vmax = norm.vmax if norm.vmax is not None else 10**np.ceil(np.log10(data.max()))
+        vmax = norm.vmax if norm.vmax is not None else 10**np.ceil(
+            np.log10(data.max()))
     if vmin is None:
         vmin = norm.vmin if norm.vmin is not None else 1e-2 * vmax
 
@@ -684,7 +725,7 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices
         f'original data: {data.shape[0]} x {data.shape[1]} x {data.shape[2]}')
     print(f'interpoation to: {n_x} x {n_y} x {n_z}')
     print(
-        f'print size: {n_x * 2.54 / dpi_x:.2f} x {n_y * 2.54 / dpi_y:.2f} x {n_z *2.54 / dpi_z:.2f} cm')
+        f'print size: {n_x * 2.54 / dpi_x:.2f} x {n_y * 2.54 / dpi_y:.2f} x {n_z * 2.54 / dpi_z:.2f} cm')
     print(f'saving into {output_dir}')
     path = Path(output_dir)
 
@@ -1305,7 +1346,7 @@ def get_cartesian_ranges(r, theta, phi):
     z_range = zmax - zmin
     del Z
 
-    return  SimpleNamespace(
+    return SimpleNamespace(
         xmin=xmin,
         xmax=xmax,
         ymin=ymin,
@@ -1760,7 +1801,7 @@ class IStack(object):
             f'most opaque pixel has {self.counts[:, :, rest].sum(-1).max():n} filled pixels (={self.counts[:, :, rest].sum(-1).max() / self.nz:.2%} of all layers are filled)')
 
         print('mean counts in non-transparent columns: ' + ', '.join(
-            [f'{np.mean(self.counts[:, :, i][self.counts[:,:,i]!=0]):.2g}' for i in range(self.ncol)]))
+            [f'{np.mean(self.counts[:, :, i][self.counts[:, :, i] != 0]):.2g}' for i in range(self.ncol)]))
 
     def show_transparency_estimate(self, empty_indices=None):
         "shows a map of the estimated projected transparency"
@@ -2085,8 +2126,7 @@ class IStack(object):
         self._imgs.flags.writeable = True
 
         # define a matching-size view into the stack
-        slice = self.imgs[p0[0]:p0[0] + im_size[0], p0[1]
-            :p0[1] + im_size[1], p0[2]:p0[2] + im_size[2]]
+        slice = self.imgs[p0[0]:p0[0] + im_size[0], p0[1]:p0[1] + im_size[1], p0[2]:p0[2] + im_size[2]]
 
         # assign this array to the original image stack
         slice[...] = np.where(alpha_mask == 255, im2, slice)
