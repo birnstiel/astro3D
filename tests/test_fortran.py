@@ -29,7 +29,8 @@ def test_interpolate_out_of_bounds():
     vals = np.ones((4, 4, 4))
     pts = np.array([[0.5, 0.5, 0.5], [2.0, 0.5, 0.5], [0.5, -1, 0.5]])
     res = fmodule.interpolate(x, x, x, vals, pts)
-    np.testing.assert_allclose(res, [1.0, fmodule.fill_value, fmodule.fill_value])
+    np.testing.assert_allclose(
+        res, [1.0, fmodule.fill_value, fmodule.fill_value])
 
 
 def test_interpolate_default_threads():
@@ -59,27 +60,58 @@ def test_dither_colors(rng):
 
 # --- view rendering -------------------------------------------------------
 
-@pytest.mark.parametrize('nthreads', [1, 2, 4])
-def test_compute_view_analytic(nthreads, numthreads):
-    """a uniform block of n voxels blends as color * (1 - tf**n) over black"""
+def _render(stack, axis, backward=0, n_tauone=5.0, empty=None, bg=(0, 0, 0)):
+    """call `render_view` on a (nx, ny, nz, 3) uint8 stack, return (n1, n2, 3)"""
+    if empty is None:
+        empty = np.zeros((0, 3), dtype=np.int32)
+    n1, n2 = [n for i, n in enumerate(stack.shape[:3]) if i != axis - 1]
+    data = stack.transpose(3, 0, 1, 2).view(np.int8)
+    image = fmodule.render_view(data, axis, backward, n_tauone,
+                                np.asarray(empty, dtype=np.int32).T, np.array(bg, float), n1, n2)
+    return image.transpose(1, 2, 0)
+
+
+@pytest.mark.parametrize('nthreads', [1, 4])
+@pytest.mark.parametrize('backward', [0, 1])
+@pytest.mark.parametrize('axis', [1, 2, 3])
+def test_render_view_analytic(axis, backward, nthreads, numthreads):
+    """a uniform block, n voxels deep, blends as color * (1 - exp(-n / n_tauone)) over black"""
     fmodule.numthreads = nthreads
-    nz, n_tauone = 10, 5
-    data = np.zeros((16, 16, nz, 3), dtype=np.int32, order='F')
-    data[..., 0] = 200
-    empty = np.array([[0, 0, 0]], dtype=np.int32)
-    image = fmodule.compute_view(data, 1, nz, 1, n_tauone, empty, np.zeros(3))
-    expected = 200 * (1 - np.exp(-nz / n_tauone))
-    np.testing.assert_allclose(image[..., 0], expected)
+    n, n_tauone = 10, 5.0
+    shape = [6, 7, 8]
+    shape[axis - 1] = n
+    stack = np.zeros((*shape, 3), dtype=np.uint8)
+    stack[..., 0] = 200
+    image = _render(stack, axis, backward, n_tauone)
+    np.testing.assert_allclose(
+        image[..., 0], 200 * (1 - np.exp(-n / n_tauone)))
     np.testing.assert_allclose(image[..., 1:], 0)
 
 
-def test_compute_view_skips_empty_colors():
-    """voxels with an `empty` color are transparent: background stays"""
-    data = np.full((4, 4, 3, 3), 255, dtype=np.int32, order='F')
-    empty = np.array([[255, 255, 255]], dtype=np.int32)
-    bg = np.array([10.0, 20.0, 30.0])
-    image = fmodule.compute_view(data, 1, 3, 1, 5, empty, bg)
-    np.testing.assert_allclose(image, np.broadcast_to(bg, image.shape))
+def test_render_view_stops_when_opaque():
+    """a deep block: the ray stops early, the error stays below half a color step"""
+    stack = np.full((4, 4, 500, 3), 200, dtype=np.uint8)
+    image = _render(stack, 3, n_tauone=5.0, bg=(255, 255, 255))
+    assert np.abs(image - 200).max() < 0.5
+
+
+def test_render_view_skips_empty_colors():
+    """voxels with an `empty` color are transparent: the background stays"""
+    stack = np.full((4, 4, 3, 3), 255, dtype=np.uint8)
+    image = _render(stack, 3, empty=[[255, 255, 255]], bg=(10, 20, 30))
+    np.testing.assert_allclose(
+        image, np.broadcast_to([10, 20, 30], image.shape))
+
+
+def test_render_view_direction():
+    """backward=0 looks from index 1, backward=1 from the last index"""
+    stack = np.zeros((4, 4, 20, 3), dtype=np.uint8)
+    stack[:, :, :10, 0] = 255  # red in front (low index)
+    stack[:, :, 10:, 2] = 255  # blue in the back
+    front = _render(stack, 3, backward=0, n_tauone=1.0)
+    back = _render(stack, 3, backward=1, n_tauone=1.0)
+    assert np.all(front[..., 0] > 254) and np.all(front[..., 2] < 1)
+    assert np.all(back[..., 2] > 254) and np.all(back[..., 0] < 1)
 
 
 # --- color detection ------------------------------------------------------
@@ -103,7 +135,8 @@ def test_mark_streamline():
     mask = fmodule.mark_streamline(x, x, 0.5, r, line)
     X, Y = np.meshgrid(x, x, indexing='ij')
     inside = (X >= 0.2) & (X <= 0.8) & (np.abs(Y - 0.5) < r - 1e-9)
-    outside = np.hypot(np.maximum(np.abs(X - 0.5) - 0.3, 0), Y - 0.5) > r + 1e-9
+    outside = np.hypot(np.maximum(np.abs(X - 0.5) - 0.3, 0),
+                       Y - 0.5) > r + 1e-9
     assert mask[inside].all()
     assert not mask[outside].any()
 
@@ -129,6 +162,7 @@ def test_cutoff_range(x0, dx, expected):
         assert i0 > i1
     else:
         assert (i0, i1) == expected
+
 
 def test_point_cloud_single_point():
     g = np.linspace(-1, 1, 21)

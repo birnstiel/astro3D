@@ -4,7 +4,6 @@ from itertools import repeat, cycle
 import copy
 import imageio
 from colorsys import rgb_to_hsv
-from functools import lru_cache
 import os
 from types import SimpleNamespace
 
@@ -16,7 +15,6 @@ from scipy.interpolate import interpn
 from tqdm.auto import tqdm
 from PIL import Image, ImageFont, ImageDraw
 
-from skimage.io import imread_collection
 
 from ._fortran import fmodule
 
@@ -1460,6 +1458,31 @@ def image_stack_from_point_cloud(xi, yi, zi, sigmas=None, n_sigma=5, weights=Non
         return fmodule.point_cloud(xg, yg, zg, xi, yi, zi, sigmas, n_sigma, weights=weights, nweights=nweights, ncol=ncol)
 
 
+def read_images(files):
+    """Read image files into one `(n_files, height, width, 3)` uint8 array.
+
+    The files are decoded in parallel threads: Pillow releases the GIL
+    while decoding, and each thread writes into its own part of the array.
+    """
+    files = list(files)
+    if len(files) == 0:
+        raise ValueError('no image files given')
+
+    def read(file):
+        with Image.open(file) as im:
+            return np.asarray(im.convert('RGB'))
+
+    first = read(files[0])
+    stack = np.empty((len(files), *first.shape), dtype=np.uint8)
+
+    def read_into(i):
+        stack[i] = read(files[i])
+
+    with ThreadPoolExecutor() as pool:
+        list(pool.map(read_into, range(len(files))))
+    return stack
+
+
 class IStack(object):
     def __init__(self, input, dpi_x=600, dpi_y=300, dz=27e-4):
         """Image stack for 3D printing.
@@ -1504,12 +1527,10 @@ class IStack(object):
             if not self.directory.is_dir():
                 raise ValueError('intput has to be a directory or numpy array')
 
-            self.files = sorted(list(self.directory.glob('*.png')))
+            self.files = sorted(self.directory.glob('*.png'))
 
             # read image stack - the transpose makes the order x, y, z
-            collection = imread_collection(str(self.directory / '*.png'))
-            self._imgs = collection.concatenate()
-            self.imgs = self._imgs.transpose(2, 1, 0, 3)[:, ::-1, ...]
+            self.imgs = read_images(self.files).transpose(2, 1, 0, 3)[:, ::-1, ...]
         elif isinstance(input, list) and len(input) == 3:
             # make a box of the size of the input lengths
             nx, ny, nz = (np.array(input) / 2.54 *
@@ -1557,20 +1578,21 @@ class IStack(object):
         self._colors = None
         self._ncol = None
         self._counts = None
-        self._get_view.cache_clear()
 
     @property
     def empty_indices(self):
         "the indices in the color palette that are empty (no material or transparent)"
         if self._empty_indices is None:
-            self._empty_indices = []
+            self._empty_indices = np.zeros(0, dtype=int)
         return self._empty_indices
 
     @empty_indices.setter
     def empty_indices(self, value):
-        value = np.array(value, ndmin=1)
-        value[value == -1] = self.ncol - 1
-        if value.min() < 0 or (value.max() > self.ncol - 1):
+        # `None` or `[]` means nothing is transparent
+        value = np.array([] if value is None else value, dtype=int, ndmin=1)
+        # negative indices count from the end, like in python
+        value = np.where(value < 0, value + self.ncol, value)
+        if np.any((value < 0) | (value >= self.ncol)):
             raise ValueError('indices outside of color palette length')
         self._empty_indices = value
 
@@ -1707,7 +1729,8 @@ class IStack(object):
         figure, axes
             figure and axes objects
         """
-        empty_indices = empty_indices or self.empty_indices
+        if empty_indices is None:
+            empty_indices = self.empty_indices
         rest = self._get_nonempty(empty_indices)
 
         f, ax = plt.subplots()
@@ -1733,7 +1756,8 @@ class IStack(object):
         figure, axis
             returns the figure and axis object
         """
-        empty_indices = empty_indices or self.empty_indices
+        if empty_indices is None:
+            empty_indices = self.empty_indices
 
         n_columns = self.ncol - len(empty_indices)
 
@@ -1781,7 +1805,8 @@ class IStack(object):
     def show_info(self, empty_indices=None):
         "prints some infos about the image stack (size, filling factor, ...)"
         # indices of the non-transparent
-        empty_indices = empty_indices or self.empty_indices
+        if empty_indices is None:
+            empty_indices = self.empty_indices
         rest = self._get_nonempty(empty_indices)
 
         print(f'There are {self.ncol} colors in this image:')
@@ -1806,7 +1831,8 @@ class IStack(object):
     def show_transparency_estimate(self, empty_indices=None):
         "shows a map of the estimated projected transparency"
 
-        empty_indices = empty_indices or self.empty_indices
+        if empty_indices is None:
+            empty_indices = self.empty_indices
         rest = self._get_nonempty(empty_indices)
 
         f, axs = plt.subplots(1, 3, figsize=(
@@ -1833,7 +1859,6 @@ class IStack(object):
         ax.set_xlabel('count')
         return f, ax
 
-    @lru_cache(maxsize=12)
     def _get_view(self, n_tauone=7, bg=(255, 255, 255), view='xy', backward=False):
         """computes an approximate render view from bottom, assuming the optical depth is around `n_tauone` pixels.
 
@@ -1861,39 +1886,28 @@ class IStack(object):
             aspect ratio for plotting image real-world aspect
         """
 
-        bg = (np.ones(3) * bg).astype(int)
-
         if view not in ['xy', 'xz', 'yz']:
             raise ValueError('invalid view')
 
-        if view == 'xy':
-            data = self.imgs
-        elif view == 'xz':
-            data = self.imgs.transpose(0, 2, 1, 3)
-        elif view == 'yz':
-            data = self.imgs.transpose(1, 2, 0, 3)
-
-        x = [0, data.shape[0]]
-        y = [0, data.shape[1]]
+        # the two image axes and the ray axis (0=x, 1=y, 2=z) of each view
+        ax1, ax2, ray = {'xy': (0, 1, 2), 'xz': (0, 2, 1), 'yz': (1, 2, 0)}[view]
+        n1, n2 = self.imgs.shape[ax1], self.imgs.shape[ax2]
+        x = [0, n1]
+        y = [0, n2]
 
         aspect = getattr(self, f'dpi_{view[0]}') / \
             getattr(self, f'dpi_{view[1]}')
 
-        # note, the forward integration is the ray to observer
-        # so in xy, backward=False is the view from top.
-        # further more, we pass the indices to fortran, so we
-        # need to use fortran indexing (1, n)
-        if backward:
-            i0 = 1
-            i1 = data.shape[2]
-            step = 1
-        else:
-            i0 = data.shape[2]
-            i1 = 1
-            step = -1
+        # the fortran routine reads the uint8 stack as (3, nx, ny, nz) int8
+        # array: same memory, so f2py does not convert it to a larger integer
+        data = np.asarray(self.imgs, dtype=np.uint8).transpose(3, 0, 1, 2).view(np.int8)
+        empty = np.array(self.colors[self.empty_indices], dtype=np.int32).reshape(-1, 3).T
+        bg = np.ones(3) * bg
 
-        image = fmodule.compute_view(
-            data, i0, i1, step, n_tauone, self.colors[self.empty_indices], bg=bg)
+        # backward=False: the observer sits at index 0 and looks in ascending direction.
+        fmodule.set_threads()
+        image = fmodule.render_view(
+            data, ray + 1, int(backward), n_tauone, empty, bg, n1, n2).transpose(1, 2, 0)
 
         if view == 'xy':
             if not backward:

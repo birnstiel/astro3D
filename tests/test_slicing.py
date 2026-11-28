@@ -104,3 +104,24 @@ def test_point_cloud_alpha(rng):
 def test_point_cloud(rng):
     xi, yi, zi = rng.uniform(0, 1, (3, 50))
     image_stack.image_stack_from_point_cloud(xi, yi, zi, n=8)
+
+
+def test_empty_indices():
+    """setting, resetting, and negative indices of the transparent colors"""
+    imgs = np.full((6, 5, 4, 3), 255, dtype=np.uint8)
+    imgs[:3] = [255, 0, 0]                 # red in half of the volume, in every layer
+    stack = image_stack.IStack(imgs)
+    assert stack.ncol == 2 and len(stack.empty_indices) == 0
+    opaque = stack._get_view(view='xy')[0]
+
+    stack.empty_indices = -1               # last color
+    assert list(stack.empty_indices) == [stack.ncol - 1]
+    assert not np.allclose(stack._get_view(view='xy')[0], opaque)
+
+    stack.empty_indices = []               # reset: nothing transparent
+    assert len(stack.empty_indices) == 0
+    np.testing.assert_allclose(stack._get_view(view='xy')[0], opaque)
+
+    with pytest.raises(ValueError):
+        stack.empty_indices = [2]
+    stack.show_info(empty_indices=np.array([0]))  # an array argument works

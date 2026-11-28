@@ -12,7 +12,7 @@ authors = [
 ]
 license = { file = 'LICENSE' }
 requires-python = '>=3.10'
-dependencies = ['numpy', 'scipy', 'matplotlib', 'tqdm', 'scikit-image', 'Pillow', 'imageio', 'pooch']
+dependencies = ['numpy', 'scipy', 'matplotlib', 'tqdm', 'Pillow', 'imageio', 'pooch']
 
 [tool.pytest.ini_options]
 testpaths = ['tests']

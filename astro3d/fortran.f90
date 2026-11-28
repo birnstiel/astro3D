@@ -430,45 +430,70 @@ end do
 
 end subroutine mark_streamline
 
-subroutine compute_view(data, i0, i1, step, image, n_tauone, empty_colors, bg, nx, ny, nz, nempty)
+
+! Renders the view of an RGB image stack along one axis.
+!
+! The ray goes front to back. It keeps the transmission T (1 at the front):
+! every non-empty voxel adds its color times T * a, and absorbs a fraction
+! `a` of the light from further back, so T -> T * (1 - a). The ray stops
+! when T < 0.5/255: everything behind cannot change the color anymore.
+! This is the same sum as compositing back to front, with constant opacity.
+!
+! data(3, nx, ny, nz) is the uint8 image stack. Fortran has no unsigned
+! integers, so it is passed as int8 (no copy) and converted with iand(.., 255).
+! axis = 1, 2, 3: rays along x, y, z.
+! backward = 0: the observer sits at index 1 and looks in ascending direction.
+! backward = 1: the observer sits at the last index and looks in descending direction.
+! n1, n2: size of the image: the two axes other than `axis`, in order.
+subroutine render_view(data, axis, backward, n_tauone, empty_colors, bg, n1, n2, image, nx, ny, nz, nempty)
+!f2py threadsafe
     implicit none
-    integer, intent(in) :: i0, i1, step, nx, ny, nz, n_tauone, nempty
-    integer, intent(in) :: data(nx, ny, nz, 3)
-    integer, intent(in) :: empty_colors(nempty, 3)
-    double precision, intent(in) :: bg(3)
-    double precision, intent(out) :: image(nx, ny, 3)
-    double precision :: slice(nx, ny, 3), tf
+    integer, intent(in) :: nx, ny, nz, nempty, axis, backward, n1, n2
+    integer(kind=1), intent(in) :: data(3, nx, ny, nz)
+    integer, intent(in) :: empty_colors(3, nempty)
+    double precision, intent(in) :: n_tauone, bg(3)
+    double precision, intent(out) :: image(3, n1, n2)
+    double precision, parameter :: threshold = 0.5d0 / 255d0
+    double precision :: a, T, col(3)
+    integer :: j1, j2, k, kk, depth, ie, ix, iy, iz, ic(3)
 
-    integer :: i, ix, iy, ie
+    a = 1d0 - exp(-1d0 / n_tauone)
+    select case (axis)
+    case (1); depth = nx
+    case (2); depth = ny
+    case default; depth = nz
+    end select
 
-    call set_threads()
+    !$OMP PARALLEL DO NUM_THREADS(numthreads) COLLAPSE(2) &
+    !$OMP PRIVATE(j1, j2, k, kk, ie, ix, iy, iz, ic, col, T)
+    do j2 = 1, n2
+        do j1 = 1, n1
+            col = 0d0
+            T = 1d0
+            ray: do k = 1, depth
+                kk = k
+                if (backward /= 0) kk = depth + 1 - k
+                select case (axis)
+                case (1); ix = kk; iy = j1; iz = j2
+                case (2); ix = j1; iy = kk; iz = j2
+                case default; ix = j1; iy = j2; iz = kk
+                end select
 
-    do i = 1, 3
-        image(:, :, i) = bg(i)
-    enddo
+                ic = iand(int(data(:, ix, iy, iz)), 255)
 
-    tf = exp(-1d0 / n_tauone)
-
-    do i = i0, i1, step
-        slice = data(:, :, i, :)
-        !$OMP PARALLEL NUM_THREADS(numthreads) PRIVATE(iy, ie) SHARED(image, tf)
-        !$OMP DO
-        do ix = 1, nx
-            yloop: do iy = 1, ny
-                ! this array is set to 0 for every transparent pixel, and 1 for the rest
                 do ie = 1, nempty
-                    if (all(slice(ix, iy, :) .eq. empty_colors(ie, :))) then
-                        cycle yloop
-                    endif
+                    if (all(ic == empty_colors(:, ie))) cycle ray
                 enddo
 
-                image(ix, iy, :) = image(ix, iy, :) * tf + (1d0 - tf) * slice(ix, iy, :)
-            enddo yloop
+                col = col + T * a * ic
+                T = T * (1d0 - a)
+                if (T < threshold) exit ray
+            enddo ray
+            image(:, j1, j2) = col + T * bg
         enddo
-        !$OMP END DO
-        !$OMP END PARALLEL
     enddo
-end subroutine compute_view
+    !$OMP END PARALLEL DO
+end subroutine render_view
 
 
 
