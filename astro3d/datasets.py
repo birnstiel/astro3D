@@ -24,9 +24,8 @@ import pooch
 __all__ = ['fetch', 'available', 'data_dir', 'set_data_dir']
 
 # Zenodo record holding the files.
-# TODO: replace with the real DOI once the data is uploaded to Zenodo,
-#       e.g. "doi:10.5281/zenodo.1234567/"
-BASE_URL = 'doi:10.5281/zenodo.XXXXXXX/'
+BASE_URL = 'doi:10.5281/zenodo.24987068/'
+
 
 # file name -> hash. If a file changes, upload it as a new Zenodo version
 # and update the DOI and hash here.

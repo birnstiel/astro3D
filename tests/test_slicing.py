@@ -17,6 +17,8 @@ SIZE = dict(height=0.03, dpi_x=600, dpi_y=300, dpi_z=941)
 
 @pytest.fixture
 def slices(small_cube, tmp_path):
+    """slices of the 16^3 test cube (`small_cube`), written by `process`
+    with a linear norm (height 0.03 cm = 11 layers)"""
     out = tmp_path / 'slices'
     norm = Normalize(vmin=0, vmax=small_cube.max())
     image_stack.process(small_cube, output_dir=out, norm=norm, **SIZE)
@@ -24,11 +26,14 @@ def slices(small_cube, tmp_path):
 
 
 def test_process_writes_slices(slices):
+    """`process` writes one PNG per printer layer: n = dpi_z * height / 2.54"""
     files = sorted(slices.glob('slice_*.png'))
     assert len(files) == int(SIZE['dpi_z'] * SIZE['height'] / 2.54)
 
 
 def test_image_stack_from_slices(slices):
+    """the written slices read back as `IStack`: a 4D uint8 array with one
+    layer per file and only a few colors (dithered black/white)"""
     stack = image_stack.IStack(slices)
     n_files = len(list(slices.glob('slice_*.png')))
     assert stack.imgs.ndim == 4
@@ -39,16 +44,20 @@ def test_image_stack_from_slices(slices):
 
 
 def _read_slices(path):
+    """all slice images in `path`, as {file name: array}"""
     return {f.name: np.array(Image.open(f)) for f in sorted(path.glob('slice_*.png'))}
 
 
 @pytest.mark.parametrize('norm', ['log', 'lin', None])
 def test_process_norm_string(small_cube, tmp_path, norm):
+    """the norm can be given as string ('log', 'lin') or as None (= log)"""
     image_stack.process(small_cube, output_dir=tmp_path / 's', norm=norm, **SIZE)
     assert len(list((tmp_path / 's').glob('slice_*.png'))) > 0
 
 
 def test_process_does_not_modify_norm(small_cube, tmp_path):
+    """`process` sets the limits on a copy of the norm: the norm passed in
+    keeps vmin = vmax = None"""
     norm = Normalize()
     image_stack.process(small_cube, output_dir=tmp_path / 's', norm=norm, vmin=0, vmax=1, **SIZE)
     assert norm.vmin is None and norm.vmax is None
@@ -94,6 +103,8 @@ def test_process_threads_match_serial(small_cube, tmp_path, numthreads):
 @pytest.mark.xfail(raises=AttributeError, strict=True,
                    reason='known bug: calls removed fmodule.point_cloud_colored')
 def test_point_cloud_alpha(rng):
+    """known bug (xfail): `image_stack_from_point_cloud(alpha_method=True)`
+    calls the removed `fmodule.point_cloud_colored`"""
     xi, yi, zi = rng.uniform(0, 1, (3, 50))
     image_stack.image_stack_from_point_cloud(
         xi, yi, zi, n=8, weights=rng.uniform(0, 1, (50, 4)), alpha_method=True)
@@ -102,6 +113,8 @@ def test_point_cloud_alpha(rng):
 @pytest.mark.xfail(raises=TypeError, strict=True,
                    reason='known bug: passes unknown `nweights` to fmodule.point_cloud')
 def test_point_cloud(rng):
+    """known bug (xfail): `image_stack_from_point_cloud` passes the unknown
+    keyword `nweights` to `fmodule.point_cloud`"""
     xi, yi, zi = rng.uniform(0, 1, (3, 50))
     image_stack.image_stack_from_point_cloud(xi, yi, zi, n=8)
 

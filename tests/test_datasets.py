@@ -1,3 +1,7 @@
+"""Tests of the example data sets: pooch registry, names, cache and data folder.
+
+No test downloads anything, except `test_download` (marked `network`), which
+is skipped until the data is on Zenodo."""
 import hashlib
 
 import pytest
@@ -6,6 +10,7 @@ from astro3d import datasets
 
 
 def test_available():
+    """the registry lists the data sets used in the notebooks"""
     assert 'turbulentbox.npy' in datasets.available()
     assert 'diskdata_magx.npz' in datasets.available()
 
@@ -17,15 +22,18 @@ def test_available():
     ('shocks', 'shocks.csv'),
 ])
 def test_resolve_name(name, fname):
+    """data sets can be named with or without file extension"""
     assert datasets._resolve(name) == fname
 
 
 def test_unknown_name():
+    """an unknown name raises a ValueError that lists the available data sets"""
     with pytest.raises(ValueError, match='unknown data set'):
         datasets.fetch('nope')
 
 
 def test_registry_hashes():
+    """every registry entry has a complete sha256 hash, so downloads are verified"""
     for fname, known_hash in datasets.REGISTRY.items():
         algo, digest = known_hash.split(':')
         assert algo == 'sha256'
@@ -67,4 +75,6 @@ def test_set_data_dir(tmp_path, monkeypatch):
 @pytest.mark.skipif('XXXXXXX' in datasets.BASE_URL, reason='data not yet on Zenodo')
 @pytest.mark.parametrize('name', datasets.available())
 def test_download(name):
+    """every data set can be downloaded and passes the hash check
+    (needs network access; skipped while the Zenodo DOI is a placeholder)"""
     assert datasets.fetch(name).is_file()

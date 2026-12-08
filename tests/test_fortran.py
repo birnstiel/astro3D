@@ -25,6 +25,8 @@ def test_interpolate_linear_exact(rng):
 
 
 def test_interpolate_out_of_bounds():
+    """points outside the grid get `fmodule.fill_value`, points inside are
+    interpolated as usual (here a constant field of 1)"""
     x = np.linspace(0, 1, 4)
     vals = np.ones((4, 4, 4))
     pts = np.array([[0.5, 0.5, 0.5], [2.0, 0.5, 0.5], [0.5, -1, 0.5]])
@@ -44,12 +46,17 @@ def test_interpolate_default_threads():
 
 @pytest.mark.parametrize('level', [0.1, 0.25, 0.5, 0.9])
 def test_dither_preserves_mean(level):
+    """Floyd-Steinberg dithering of a constant gray level gives only 0/1 pixels
+    whose mean equals the gray level (within 1% on 128x128 pixels)"""
     out = fmodule.dither(np.full((128, 128), level))
     assert set(np.unique(out)) <= {0, 1}
     assert abs(out.mean() - level) < 0.01
 
 
 def test_dither_colors(rng):
+    """multi-material dithering: values are 0/1, every pixel gets at most one
+    material (sum over materials <= 1), and the fraction of pixels of each
+    material equals its input level"""
     levels = np.array([0.1, 0.2, 0.3])
     out = fmodule.dither_colors(np.ones((128, 128, 3)) * levels)
     assert set(np.unique(out)) <= {0, 1}
@@ -117,6 +124,8 @@ def test_render_view_direction():
 # --- color detection ------------------------------------------------------
 
 def test_get_colors(rng):
+    """the fortran color search finds exactly the 3 colors of a random 3-color
+    stack (`nresults` = number found, `output` is padded to `nmax` rows)"""
     palette = np.array([[0, 0, 0], [255, 0, 0], [0, 255, 0]])
     stack = palette[rng.integers(0, 3, (20, 10, 5))]
     nresults, output = fmodule.get_colors(stack, 8)
@@ -165,6 +174,8 @@ def test_cutoff_range(x0, dx, expected):
 
 
 def test_point_cloud_single_point():
+    """a single Gaussian point at the grid center: the maximum is in the center
+    voxel and the profile is the same along x, y, and z (isotropic splat)"""
     g = np.linspace(-1, 1, 21)
     image = fmodule.point_cloud(g, g, g, [0.0], [0.0], [0.0], [0.2], 5)
     image = image[..., 0]
@@ -175,6 +186,9 @@ def test_point_cloud_single_point():
 
 
 def test_point_cloud_symmetric_cutoff():
+    """the splat of a point at the grid center is mirror symmetric: the cutoff
+    includes the same number of cells on both sides (the lower side used to
+    get one extra cell)"""
     g = np.linspace(-1, 1, 21)
     image = fmodule.point_cloud(g, g, g, [0.0], [0.0], [0.0], [0.1], 3)[..., 0]
     np.testing.assert_allclose(image, image[::-1, :, :])

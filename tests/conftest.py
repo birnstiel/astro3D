@@ -1,3 +1,4 @@
+"""Fixtures shared by all tests. Run the tests with `pixi run test`."""
 import numpy as np
 import pytest
 
