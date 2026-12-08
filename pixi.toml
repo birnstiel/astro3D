@@ -24,6 +24,10 @@ fortran-compiler = "*"
 # development
 ipykernel = ">=7.4"
 pytest = ">=9.2"
+# jupyter lab + notebook + ipywidgets (progress bars), so that `pixi run lab`
+# uses this environment and the notebooks see astro3d
+jupyter = ">=1.1.1,<2"
+ipympl = ">=0.10.0,<0.11"
 
 [pypi-dependencies]
 # the package itself, editable: python changes are live, the Fortran
@@ -36,4 +40,6 @@ no-build-isolation = ["astro3d"]
 
 [tasks]
 test = "pytest"
+# start jupyter lab from this environment, so notebooks see astro3d
+lab = "jupyter lab"
 bench = "python benchmarks/bench_process.py"
