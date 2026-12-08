@@ -46,6 +46,23 @@ def test_fetch_uses_cache_without_download(tmp_path, monkeypatch):
     assert datasets.fetch('test') == tmp_path / 'test.txt'
 
 
+def test_set_data_dir(tmp_path, monkeypatch):
+    """`set_data_dir` switches the folder; matching files there are used without download"""
+    content = b'other test data'
+    folder = tmp_path / 'new' / 'data'          # does not exist yet
+    monkeypatch.setattr(datasets._POOCH, 'path', datasets._POOCH.path)  # restored after the test
+    monkeypatch.setitem(datasets._POOCH.registry, 'test.txt',
+                        'sha256:' + hashlib.sha256(content).hexdigest())
+    monkeypatch.setitem(datasets.REGISTRY, 'test.txt', datasets._POOCH.registry['test.txt'])
+
+    datasets.set_data_dir(folder)
+    assert folder.is_dir()
+    assert datasets.data_dir() == folder.resolve()
+
+    (folder / 'test.txt').write_bytes(content)
+    assert datasets.fetch('test') == folder.resolve() / 'test.txt'
+
+
 @pytest.mark.network
 @pytest.mark.skipif('XXXXXXX' in datasets.BASE_URL, reason='data not yet on Zenodo')
 @pytest.mark.parametrize('name', datasets.available())

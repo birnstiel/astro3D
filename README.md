@@ -64,8 +64,9 @@ The [notebooks](notebooks/) show complete examples:
 ## Data
 
 Example data sets are downloaded and cached automatically, see
-`astro3d.datasets.available()`. Set `ASTRO3D_DATA_DIR` to use a local
-folder instead. Generated output goes into `./output` (or
+`astro3d.datasets.available()`. To use a local folder instead, call
+`astro3d.datasets.set_data_dir('path/to/folder')` (or set
+`ASTRO3D_DATA_DIR` before importing astro3d). Generated output goes into `./output` (or
 `ASTRO3D_OUTPUT_DIR`).
 
 ## License

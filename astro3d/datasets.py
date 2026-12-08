@@ -10,15 +10,18 @@ the download is verified with a SHA256 hash.
 
 By default, the cache is the OS-specific cache folder (e.g.
 `~/Library/Caches/astro3d` on macOS, `~/.cache/astro3d` on Linux).
-Set the environment variable `ASTRO3D_DATA_DIR` to use another folder,
-for example one where you already have the files: files in there that
-match the hash are used without downloading.
+To use another folder, for example one where you already have the files,
+call `set_data_dir` (or set the environment variable `ASTRO3D_DATA_DIR`
+before importing astro3d). Files in there that match the hash are used
+without downloading.
+
+    >>> astro3d.datasets.set_data_dir('~/data/astro3d')
 """
 from pathlib import Path
 
 import pooch
 
-__all__ = ['fetch', 'available', 'data_dir']
+__all__ = ['fetch', 'available', 'data_dir', 'set_data_dir']
 
 # Zenodo record holding the files.
 # TODO: replace with the real DOI once the data is uploaded to Zenodo,
@@ -59,6 +62,16 @@ def available():
 def data_dir():
     """Return the folder where data sets are cached."""
     return Path(_POOCH.abspath)
+
+
+def set_data_dir(path):
+    """Use `path` as the folder for the data sets (created if needed).
+
+    Files in there that match the hash are used without downloading.
+    This overrides the environment variable `ASTRO3D_DATA_DIR`.
+    """
+    _POOCH.path = Path(path).expanduser().resolve()
+    _POOCH.path.mkdir(parents=True, exist_ok=True)
 
 
 def _resolve(name):
