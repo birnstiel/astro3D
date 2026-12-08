@@ -72,3 +72,64 @@ def test_layers2image_color_mix():
     blue = np.all(im == [0, 0, 255], -1).mean()
     assert red + blue == 1
     assert abs(red - 0.2) < 0.01
+
+
+# --- color detection and replacement in image stacks ------------------------
+
+def test_pack_unpack_colors(rng):
+    colors = rng.integers(0, 256, (100, 3)).astype(np.uint8)
+    codes = image_stack.pack_colors(colors)
+    assert codes.dtype == np.uint32
+    assert image_stack.pack_colors([1, 2, 3]) == (1 << 16) + (2 << 8) + 3
+    np.testing.assert_array_equal(image_stack.unpack_colors(codes), colors)
+
+
+@pytest.fixture
+def stack_imgs(rng):
+    """(nx, ny, nz, 3) stack of 3 colors, plus one red voxel in a single layer"""
+    palette = np.array([[255, 255, 255], [0, 0, 0], [0, 255, 255]], dtype=np.uint8)
+    imgs = palette[rng.integers(0, 3, (20, 15, 12))]
+    imgs[3, 4, 7] = [255, 0, 0]
+    return imgs
+
+
+def test_check_colors_finds_single_voxel(stack_imgs):
+    """every layer is checked, so a color in a single voxel is found"""
+    colors = image_stack.check_colors(stack_imgs)
+    assert sorted(map(tuple, colors.tolist())) == sorted(
+        [(255, 255, 255), (0, 0, 0), (0, 255, 255), (255, 0, 0)])
+    # sorted by luma, brightest first
+    assert colors[0].tolist() == [255, 255, 255] and colors[-1].tolist() == [0, 0, 0]
+
+
+def test_replace_color(stack_imgs):
+    expected = stack_imgs.copy()
+    expected[np.all(expected == [0, 0, 0], -1)] = [0, 128, 0]
+
+    stack = image_stack.IStack(stack_imgs.copy())
+    stack.replace_color(stack.color_index([0, 0, 0]), [0, 128, 0])
+    np.testing.assert_array_equal(stack.imgs, expected)
+    assert [0, 128, 0] in stack.colors.tolist() and [0, 0, 0] not in stack.colors.tolist()
+
+
+def test_color_index(stack_imgs):
+    stack = image_stack.IStack(stack_imgs)
+    for i, color in enumerate(stack.colors):
+        assert stack.color_index(color) == i
+    with pytest.raises(ValueError, match='not in the stack'):
+        stack.color_index([1, 2, 3])
+
+
+def test_counts(stack_imgs):
+    """counts[x, y, i] = number of voxels of color i in column (x, y)"""
+    stack = image_stack.IStack(stack_imgs)
+    expected = np.stack([np.all(stack_imgs == c, -1).sum(-1) for c in stack.colors], -1)
+    np.testing.assert_array_equal(stack.counts, expected)
+    assert stack.counts.sum() == stack_imgs[..., 0].size
+
+
+def test_save_images_roundtrip(stack_imgs, tmp_path):
+    """saving and reading back the images gives the same stack"""
+    image_stack.IStack(stack_imgs).save_images(tmp_path / 'saved')
+    assert len(list((tmp_path / 'saved').glob('slice_*.png'))) == stack_imgs.shape[2]
+    np.testing.assert_array_equal(image_stack.IStack(tmp_path / 'saved').imgs, stack_imgs)

@@ -5,6 +5,7 @@ import copy
 import imageio
 from colorsys import rgb_to_hsv
 import os
+import warnings
 from types import SimpleNamespace
 
 import numpy as np
@@ -769,33 +770,41 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices
         fmodule.numthreads = omp_threads
 
 
-def index_lookup(img, palette):
-    """given an RGB image and its color palette, get the
-    indexed array (i.e. index within the pallette for each pixel). This is from here:
-    stackoverflow.com/questions/72050038
+def pack_colors(a):
+    """Pack the colors in the last axis of `a` (RGB or RGBA, uint8) into
+    one uint32 number per pixel, e.g. `r << 16 | g << 8 | b` for RGB.
+
+    Comparing or sorting one number per pixel is much cheaper than
+    comparing three channels and combining the results.
     """
-    n = palette.shape[-1]
-    M = (1 + palette.max())**np.arange(n)
-    p1d, ix = np.unique(palette @ M, return_index=True)
-    return ix[np.searchsorted(p1d, img @ M)]
+    a = np.asarray(a)
+    out = np.zeros(a.shape[:-1], dtype=np.uint32)
+    for k in range(a.shape[-1]):
+        out <<= 8
+        # values are 0...255, so writing any integer type into uint32 is safe
+        np.bitwise_or(out, a[..., k], out=out, casting='unsafe')
+    return out
 
 
-def check_colors(imgs, stride=5, nmax=8, sorting='luma'):
-    """Finds a list of unique colors in the given stack using the fortran module.
+def unpack_colors(codes, nc=3):
+    """Inverse of `pack_colors`: uint32 numbers -> (..., nc) integer colors."""
+    codes = np.asarray(codes, dtype=np.uint32)
+    return np.stack([(codes >> (8 * (nc - 1 - k))) & 255 for k in range(nc)], axis=-1).astype(int)
+
+
+def check_colors(imgs, stride=1, nmax=None, sorting='luma'):
+    """Finds a list of unique colors in the given stack.
 
     Parameters
     ----------
     imgs : np.ndarray
         image stack, (nx, ny, nz, nc), nc is usually 3 for RGB, 4 for RGBA should work too.
     stride : int, optional
-        use only every Nth image, by default 5 which is a bit of a balance of speed and accuracy.
-        If you have few narrow points of colors, you might need to really check everything (stride=1)
-        If the stack is mostly uniform and checking just a few images is enough, you can go closer to
-        stride=nz.
+        use only every Nth image, by default 1 (all images). With a larger
+        stride, colors that only appear in a few layers can be missed.
     nmax : int, optional
-        how many colors can be detected, by default 8
-        we need an estimate of how many colors should be in the image
-        as the fortran->python interface f2py cannot do allocatable arrays
+        number of colors expected at most, a warning is issued if more are
+        found, by default None (no check)
     sorting : str
         how the colors are sorted. default is by "luma"
 
@@ -806,12 +815,17 @@ def check_colors(imgs, stride=5, nmax=8, sorting='luma'):
     if imgs.ndim == 3:
         imgs = imgs[:, :, None, :]
 
-    ncol, colors = fmodule.get_colors(
-        imgs[:, :, ::stride, :].astype(int), nmax)
+    # the unique colors of each slice, computed in parallel threads
+    # (np.unique sorts, and numpy sorting releases the GIL)
+    def unique_in_slice(iz):
+        return np.unique(pack_colors(imgs[:, :, iz, :]))
 
-    # this returns the numbers of colors and an array of length nmax
-    # so we need to pick
-    colors = colors[:ncol, :]
+    with ThreadPoolExecutor() as pool:
+        codes = list(pool.map(unique_in_slice, range(0, imgs.shape[2], stride)))
+    colors = unpack_colors(np.unique(np.concatenate(codes)), imgs.shape[-1])
+
+    if nmax is not None and len(colors) > nmax:
+        warnings.warn(f'found {len(colors)} colors, more than the expected {nmax}')
 
     if sorting == 'lex':
         # we sort them "alphabetically", so white should be on the top
@@ -1616,9 +1630,8 @@ class IStack(object):
             self._get_colors()
         return len(self.colors)
 
-    def _get_colors(self, stride=5):
-        """Get all colors present in a random sub-sample of N slices.
-        """
+    def _get_colors(self, stride=1):
+        """Get all colors present in the stack (every `stride`-th slice)."""
         self._colors = check_colors(self.imgs, nmax=8, stride=stride)
         self._ncol = len(self._colors)
 
@@ -1626,13 +1639,26 @@ class IStack(object):
     def counts(self):
         """the number of pixels filled in each column for each material"""
         if self._counts is None:
+            # palette index of a pixel: find its packed color in the sorted
+            # packed palette (binary search), `order` maps back to the index
+            codes = pack_colors(self.colors)
+            order = np.argsort(codes)
+            sorted_codes = codes[order]
+            imgs, ncol = self.imgs, self.ncol
 
-            # add up the occurences of all colors
-            self._counts = np.zeros([self.nx, self.ny, self.ncol])
-            idx = np.arange(len(self.colors))
-            for i in tqdm(range(self.nz), desc='computing counts'):
-                im_idx = index_lookup(self.imgs[:, :, i, :], self.colors)
-                self._counts += (im_idx[:, :, None] == idx[None, None, :])
+            # each thread counts a range of slices into its own array,
+            # the partial counts are added up at the end
+            def count_slices(indices):
+                counts = np.zeros((self.nx, self.ny, ncol), dtype=np.int32)
+                for iz in indices:
+                    idx = order[np.searchsorted(sorted_codes, pack_colors(imgs[:, :, iz]))]
+                    for k in range(ncol):
+                        counts[:, :, k] += idx == k
+                return counts
+
+            chunks = np.array_split(np.arange(self.nz), min(self.nz, 4 * (os.cpu_count() or 1)))
+            with ThreadPoolExecutor() as pool:
+                self._counts = sum(pool.map(count_slices, chunks))
         return self._counts
 
     def show_colors(self, titles=[], **kwargs):
@@ -1671,17 +1697,40 @@ class IStack(object):
                 ax.text(i, -0.35, title, c=tcol, **kwargs)
         return f, ax
 
-    def replace_color(self, i_col, new_col):
-        """Replaces the color of index `i_col` with the new color `new_col`."""
-        new_col = np.array(new_col, dtype=self.imgs.dtype)
-        mask = (self.imgs == self.colors[i_col][None, None, None, :]).all(-1)
+    def color_index(self, color):
+        """Index of `color` (e.g. `[0, 0, 0]`) in the palette `self.colors`.
 
-        # make it writable briefly
-        # but here we update the colors manually to save time
+        The palette is sorted by brightness and changes when colors are
+        replaced, so look up the index right before using it.
+        """
+        matches = np.flatnonzero(np.all(self.colors == np.asarray(color), axis=-1))
+        if len(matches) == 0:
+            raise ValueError(f'color {list(color)} is not in the stack, '
+                             f'the colors are {self.colors.tolist()}')
+        return int(matches[0])
+
+    def replace_color(self, i_col, new_col):
+        """Replaces the color of index `i_col` with the new color `new_col`.
+
+        The stack is changed in place (like `add_logo`): if the stack was
+        created from a numpy array, that array is changed too.
+        """
+        old_code = pack_colors(self.colors[i_col])
+        new_col = np.array(new_col, dtype=self.imgs.dtype)
+        imgs = self.imgs
+
+        # slice by slice in parallel threads: `imgs[:, :, iz]` is a view, so
+        # the assignment changes the stack directly, without a full copy
+        def replace_in_slice(iz):
+            layer = imgs[:, :, iz]
+            layer[pack_colors(layer) == old_code] = new_col
+
         self._imgs.flags.writeable = True
-        self.imgs = np.where(mask[:, :, :, None],
-                             new_col[None, None, None, :], self.imgs)
-        self._imgs.flags.writeable = False
+        try:
+            with ThreadPoolExecutor() as pool:
+                list(pool.map(replace_in_slice, range(self.nz)))
+        finally:
+            self._imgs.flags.writeable = False
         self.reset()
 
     def replace_color_mix(self, i_col, repl_colors, f=[1]):
@@ -2406,6 +2455,8 @@ class IStack(object):
 
         indices = np.arange(i0, i1 + 1)
 
-        list(tqdm(
-            map(self.save, indices, repeat(path)),
-            total=i1 + 1 - i0))
+        # write in parallel threads: the PNG compression releases the GIL
+        with ThreadPoolExecutor() as pool:
+            list(tqdm(
+                pool.map(self.save, indices, repeat(path)),
+                total=len(indices)))
