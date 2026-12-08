@@ -1078,7 +1078,62 @@ def streamline(x, y, z, vel, p, length=1.0, n_steps=50):
     return path
 
 
-def dither_palette(img, pal, resize=None):
+def _dither_rgba(img, pal, resize=None, clear=None):
+    """Dither an RGB(A) image to the palette `pal` plus a transparent material.
+
+    Each pixel is decided in two steps with Floyd-Steinberg error diffusion
+    (see `fmodule.dither_rgba`): first material or transparent (from the
+    opacity), then which palette color (only for material pixels). Error
+    diffusion keeps local averages: a region with 30% opacity gets ~30%
+    colored pixels, in the colors of that region. The RGB values of fully
+    transparent pixels do not matter.
+
+    Parameters
+    ----------
+    img : array
+        RGB or RGBA image of shape (nx, ny, 3 or 4), uint8
+    pal : list | array
+        the printable colors, list of RGB values
+    resize : tuple, optional
+        new shape (nx, ny) of the image, by default None
+    clear : None | array
+        RGB color of the transparent material. Can only be `None` if the
+        image is fully opaque.
+
+    Returns
+    -------
+    array
+        RGBA image (uint8): RGB is the chosen color (`clear` for transparent
+        pixels), alpha is 255 where the input is not fully transparent, else 0.
+    """
+    pal = np.array(pal, ndmin=2)[:, :3]
+    img = np.array(img, ndmin=3)
+    if img.shape[-1] not in [3, 4]:
+        raise ValueError('image needs to be RGB or RGBA colors')
+
+    # resize with premultiplied alpha ('RGBa'), so that the colors of fully
+    # transparent pixels do not bleed into the edges, then convert back
+    im1 = Image.fromarray(img).convert('RGBA')
+    if resize is not None:
+        im1 = im1.convert('RGBa').resize(tuple(list(resize)[::-1])).convert('RGBA')
+    im1 = np.asarray(im1, dtype=float)  # (nx, ny, 4)
+    rgb, alpha = im1[:, :, :3], im1[:, :, 3] / 255
+
+    if clear is None and np.any(alpha < 1):
+        raise ValueError('the image has transparent parts: give the color of the transparent '
+                         'material (`clear`), or for `IStack.add_logo` set `stack.empty_indices`')
+
+    # index `len(pal)` means transparent: this gets the color `clear`
+    idx = fmodule.dither_rgba(rgb.transpose(2, 0, 1), alpha, pal.T)
+    colors = pal if clear is None else np.vstack([pal, np.asarray(clear)[:3]])
+
+    im_out = np.zeros([*alpha.shape, 4], dtype=np.uint8)
+    im_out[:, :, :3] = colors[idx]
+    im_out[:, :, 3] = np.where(alpha > 0, 255, 0)
+    return im_out
+
+
+def dither_palette(img, pal, resize=None, transparent=None):
     """Dither an image to a given pallette and resizes it to the given number of pixels.
     If an alpha channel is provided, this will be rescaled as well.
 
@@ -1090,6 +1145,11 @@ def dither_palette(img, pal, resize=None):
         color palette, list of RGB values
     resize : tuple, optional
         new shape of image, 2-element tuple, by default None
+    transparent : None | array
+        RGB color of the transparent material. If given, the transparency
+        (alpha) of the image is dithered together with the colors, see
+        `_dither_rgba`. If None (default), only the colors are dithered and
+        the (resized) alpha channel is returned unchanged.
 
     Returns
     -------
@@ -1097,6 +1157,9 @@ def dither_palette(img, pal, resize=None):
         dithered RGBA image
 
     """
+    if transparent is not None:
+        return _dither_rgba(img, pal, resize=resize, clear=transparent)
+
     pal = np.array(pal, ndmin=2)
     if pal.shape[-1] < 3:
         raise ValueError('palette needs to be RGB colors')
@@ -1176,10 +1239,12 @@ def _get_text_image(text, size=100, family='sans-serif', weight='regular', bg=25
     return im_out
 
 
-def _convert_image(image, width, dx, dy, height=None, threshold=None, pal=None):
+def _convert_image(image, width, dx, dy, height=None, threshold=None, pal=None, clear=None):
     """converts an image file to a grid that matches an image stack.
 
-    This will usually dither the image using the palette `pal` or a default palette.
+    This will usually dither the image using the palette `pal` or a default palette,
+    the transparency is dithered together with the colors, using the transparent
+    material `clear` (see `_dither_rgba`).
     Passing `threshold` value will avoid dithering, and use the brightness level to
     separate into background/foreground. This will then use the first two entries
     in `pal` to assign foreground & background.
@@ -1207,6 +1272,9 @@ def _convert_image(image, width, dx, dy, height=None, threshold=None, pal=None):
         The the low (high) value will be filled with the first (second) entry of `pal`. Default Black & White
     pal : list | array, optional
         color palette, list of RGB values, by default None
+    clear : None | array, optional
+        RGB color of the transparent material, needed for dithering images
+        with transparent parts, by default None
 
     Returns
     -------
@@ -1251,8 +1319,8 @@ def _convert_image(image, width, dx, dy, height=None, threshold=None, pal=None):
     ny = int(np.ceil(height / dy))
 
     if threshold is None:
-        # DITHERING
-        im = dither_palette(im, pal, resize=(nx, ny))
+        # DITHERING of colors and transparency
+        im = _dither_rgba(im, pal, resize=(nx, ny), clear=clear)
     else:
         # reshape without dithering
         im = Image.fromarray(im).convert('RGBA')
@@ -1564,8 +1632,8 @@ class IStack(object):
         self._ncol = None
         self._counts = None
 
-        # which indices are empty
-        self._empty_indices = None
+        # which colors are empty (transparent), see `empty_indices`
+        self._empty_colors = np.zeros((0, 3), dtype=int)
 
         self.reset()
 
@@ -1595,10 +1663,16 @@ class IStack(object):
 
     @property
     def empty_indices(self):
-        "the indices in the color palette that are empty (no material or transparent)"
-        if self._empty_indices is None:
-            self._empty_indices = np.zeros(0, dtype=int)
-        return self._empty_indices
+        """the indices in the color palette that are empty (no material or transparent)
+
+        The transparent colors are stored by their value, not their index: the
+        palette is re-sorted when colors are added or replaced (e.g. by
+        `add_logo`), the indices are looked up in the current palette.
+        """
+        if len(self._empty_colors) == 0:
+            return np.zeros(0, dtype=int)
+        is_empty = np.any(np.all(self.colors[:, None, :] == self._empty_colors[None, :, :], -1), -1)
+        return np.flatnonzero(is_empty)
 
     @empty_indices.setter
     def empty_indices(self, value):
@@ -1608,7 +1682,7 @@ class IStack(object):
         value = np.where(value < 0, value + self.ncol, value)
         if np.any((value < 0) | (value >= self.ncol)):
             raise ValueError('indices outside of color palette length')
-        self._empty_indices = value
+        self._empty_colors = np.array(self.colors[value], dtype=int).reshape(len(value), self.colors.shape[-1])
 
     @property
     def nonempty_indices(self):
@@ -1717,6 +1791,11 @@ class IStack(object):
         """
         old_code = pack_colors(self.colors[i_col])
         new_col = np.array(new_col, dtype=self.imgs.dtype)
+
+        # if the old color was transparent, the new one is
+        if len(self._empty_colors) > 0:
+            was_empty = np.all(self._empty_colors == self.colors[i_col], -1)
+            self._empty_colors[was_empty] = new_col
         imgs = self.imgs
 
         # slice by slice in parallel threads: `imgs[:, :, iz]` is a view, so
@@ -2111,8 +2190,20 @@ class IStack(object):
         self._counts = None
 
     def add_logo(self, fname, pos, width, depth, plane='xz',
-                 height=None, flip_x=False, flip_y=False, pal=None, threshold=None):
+                 height=None, flip_x=False, flip_y=False, pal=None, threshold=None,
+                 clear=None, clear_front=False):
         """adds a logo to the image stack based on an image file
+
+        There are two ways to convert the image:
+
+        - `threshold` given: the brightness is mapped to two colors, dark
+          (light) pixels get the first (second) color of `pal`.
+        - `threshold` not given: colors and transparency are dithered together
+          with the palette `pal` plus the transparent material `clear`. A pixel
+          that is 30% opaque becomes a colored voxel with 30% probability, and
+          clear otherwise (see `_dither_rgba`).
+
+        In both cases, fully transparent pixels of the image leave the stack unchanged.
 
         Parameters
         ----------
@@ -2140,6 +2231,15 @@ class IStack(object):
             should be used instead to make a binary image, pass this here. For an image
             made of a single print material, this gets rid of the dithering noise.
             The the low (high) brightness value will be filled with the first (second) entry of `pal`
+        clear : None | array
+            RGB color of the transparent material, by default the first
+            transparent color of the stack (`self.colors[self.empty_indices[0]]`).
+        clear_front : bool
+            if True, the material in front of the logo is made transparent (`clear`),
+            so that nothing blocks the view onto it. This only affects the columns
+            covered by the logo. "Front" is the side seen in `three_views`:
+            small y for `plane='xz'` (front), large z for `'xy'` (top),
+            large x for `'yz'` (right).
         """
         if plane not in ['xy', 'yz', 'xz']:
             raise ValueError('plane does not exist')
@@ -2147,11 +2247,17 @@ class IStack(object):
         if pal is None:
             pal = [BaseBlack, BaseWhite, BaseCyan, BaseMagenta, BaseYellow]
 
+        if clear is None and len(self.empty_indices) > 0:
+            clear = self.colors[self.empty_indices[0]]
+        if clear_front and clear is None:
+            raise ValueError('`clear_front` needs the color of the transparent material: '
+                             'pass `clear` or set `stack.empty_indices`')
+
         # convert image
         im2 = _convert_image(fname, width,
                              getattr(self, 'd' + plane[0]),  # e.g. self.dx
                              getattr(self, 'd' + plane[1]),  # e.g. self.dy
-                             height=height, pal=pal, threshold=threshold)
+                             height=height, pal=pal, threshold=threshold, clear=clear)
 
         alpha_mask = im2[:, :, 3]
         im2 = im2[:, :, :3]
@@ -2164,7 +2270,8 @@ class IStack(object):
             alpha_mask = alpha_mask[:, ::-1]
 
         # convert position from cm to index
-        p0 = (pos / np.array([self.dx, self.dy, self.dz])).astype(int)
+        # (rounded: truncating would turn e.g. 4.9999 into 4)
+        p0 = np.round(np.asarray(pos) / np.array([self.dx, self.dy, self.dz])).astype(int)
 
         if plane == 'xy':
             ndepth = round(depth / self.dz)
@@ -2186,14 +2293,30 @@ class IStack(object):
             raise ValueError(
                 f'image block of size {im_size} put at {p0} exceeds stack size {self.imgs.shape[:-1]}')
 
+        x0, y0, z0 = p0
+        x1, y1, z1 = p0 + im_size
+
         self._imgs.flags.writeable = True
+        try:
+            # define a matching-size view into the stack
+            block = self.imgs[x0:x1, y0:y1, z0:z1]
 
-        # define a matching-size view into the stack
-        slice = self.imgs[p0[0]:p0[0] + im_size[0], p0[1]:p0[1] + im_size[1], p0[2]:p0[2] + im_size[2]]
+            # assign this array to the original image stack
+            block[...] = np.where(alpha_mask == 255, im2, block)
 
-        # assign this array to the original image stack
-        slice[...] = np.where(alpha_mask == 255, im2, slice)
-        self._imgs.flags.writeable = False
+            if clear_front:
+                # the region between the logo and the outside, on the viewing
+                # side, and the logo's footprint in it (as boolean array)
+                footprint = alpha_mask[..., 0] == 255
+                if plane == 'xz':
+                    front = self.imgs[x0:x1, :y0, z0:z1]
+                elif plane == 'xy':
+                    front = self.imgs[x0:x1, y0:y1, z1:]
+                elif plane == 'yz':
+                    front = self.imgs[x1:, y0:y1, z0:z1]
+                front[np.broadcast_to(footprint, front.shape[:3])] = np.asarray(clear)[:3]
+        finally:
+            self._imgs.flags.writeable = False
         self.reset()
 
     def add_streamlines(self, streamlines, radius=None, x=None, y=None, z=None, color=[0, 0, 0]):

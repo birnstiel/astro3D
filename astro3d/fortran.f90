@@ -131,6 +131,86 @@ subroutine dither_colors(input, output, nx, ny, nc)
     end do
                         
 end subroutine dither_colors
+
+
+! Dithers an image with transparency to a palette of `npal` colors plus a
+! transparent material. Every pixel is decided in two steps, both with
+! Floyd-Steinberg error diffusion:
+!   1. material or transparent: the opacity `alpha` (0...1) is dithered to 1 or 0
+!   2. for material pixels only: the closest palette color to the color `rgb`
+!      (squared distance, not premultiplied with alpha)
+! This way, a region with 30% opacity gets ~30% material pixels, and those get
+! the colors of the region. Deciding both in one step (with premultiplied
+! colors) would favor dark palette colors for semi-transparent pixels.
+! The color error is only passed on by pixels that are not fully transparent,
+! so colors do not leak through transparent regions.
+! rgb(nc, nx, ny): colors, alpha(nx, ny): opacity, pal(nc, npal): palette.
+! idx(nx, ny): 0-based palette index, `npal` means transparent.
+subroutine dither_rgba(rgb, alpha, pal, idx, nc, nx, ny, npal)
+!f2py threadsafe
+    implicit none
+    integer, intent(in) :: nc, nx, ny, npal
+    double precision, intent(in) :: rgb(nc, nx, ny), alpha(nx, ny), pal(nc, npal)
+    integer, intent(out) :: idx(nx, ny)
+    double precision, allocatable :: err_c(:, :, :), err_a(:, :)
+    double precision :: col(nc), ec(nc), ea, a, dist, best
+    double precision, parameter :: w(4) = (/ 7d0, 3d0, 5d0, 1d0 /) / 16d0
+    integer :: ix, iy, k, kbest
+
+    allocate(err_c(nc, nx, ny), err_a(nx, ny))
+    err_c = 0d0
+    err_a = 0d0
+
+    do iy = 1, ny
+        do ix = 1, nx
+            ! 1. material or transparent
+            a = alpha(ix, iy) + err_a(ix, iy)
+            ec = 0d0
+            if (a >= 0.5d0) then
+                ! 2. which color
+                col = rgb(:, ix, iy) + err_c(:, ix, iy)
+                best = huge(best)
+                kbest = 1
+                do k = 1, npal
+                    dist = sum((col - pal(:, k))**2)
+                    if (dist < best) then
+                        best = dist
+                        kbest = k
+                    endif
+                enddo
+                idx(ix, iy) = kbest - 1
+                ec = col - pal(:, kbest)
+                ea = a - 1d0
+            else
+                idx(ix, iy) = npal
+                ea = a
+                ! no color placed: pass on the color error that arrived here,
+                ! unless the pixel is fully transparent
+                if (alpha(ix, iy) > 0d0) ec = err_c(:, ix, iy)
+            endif
+
+            ! distribute the errors to the neighbors
+            if (ix < nx) then
+                err_a(ix+1, iy) = err_a(ix+1, iy) + ea * w(1)
+                err_c(:, ix+1, iy) = err_c(:, ix+1, iy) + ec * w(1)
+            endif
+            if (iy < ny) then
+                if (ix > 1) then
+                    err_a(ix-1, iy+1) = err_a(ix-1, iy+1) + ea * w(2)
+                    err_c(:, ix-1, iy+1) = err_c(:, ix-1, iy+1) + ec * w(2)
+                endif
+                err_a(ix, iy+1) = err_a(ix, iy+1) + ea * w(3)
+                err_c(:, ix, iy+1) = err_c(:, ix, iy+1) + ec * w(3)
+                if (ix < nx) then
+                    err_a(ix+1, iy+1) = err_a(ix+1, iy+1) + ea * w(4)
+                    err_c(:, ix+1, iy+1) = err_c(:, ix+1, iy+1) + ec * w(4)
+                endif
+            endif
+        enddo
+    enddo
+
+    deallocate(err_c, err_a)
+end subroutine dither_rgba
     
 
 ! _____________________________________________________________________________
