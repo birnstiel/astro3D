@@ -1,0 +1,781 @@
+"""Slicing a 3D data set into dithered image layers for printing (`process` and its building blocks)."""
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+import copy
+import imageio
+import os
+
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib import ticker, gridspec
+from matplotlib.colors import LogNorm, Normalize, to_rgb
+from tqdm.auto import tqdm
+
+from ._fortran import fmodule
+
+
+def normalize(data, norm):
+    """Apply `norm` to `data` and return a plain array, NaN is replaced by 0.
+
+    For the common cases (`Normalize` and `LogNorm` with fixed limits and
+    `clip=True`) this computes the result directly with numpy, which is
+    faster than matplotlib's masked-array machinery and releases the GIL.
+    Any other norm is applied by matplotlib.
+    """
+    if type(norm) in (Normalize, LogNorm) and norm.clip and norm.scaled():
+        lo, hi = norm.vmin, norm.vmax
+        out = np.clip(data, lo, hi)
+        if type(norm) is LogNorm:
+            np.log10(out, out=out)
+            lo, hi = np.log10(lo), np.log10(hi)
+        out -= lo
+        out /= hi - lo
+    else:
+        out = np.array(norm(data))
+    out[np.isnan(out)] = 0.0
+    return out
+
+
+def density2color(iz, z2, f_interp, coords, norm, path, levels=None, sigmas=None, clip=None):
+    """
+    Computes the color density of one slice of the data (index `iz` within new z-grid `z2`).
+
+    There are two ways:
+    - A) a direct mapping of `normalized density -> color density`.
+    - B) volumetric contours where the color density is scaled with a Gaussian
+         distribution around a given density value.
+
+    Method A)
+    ---------
+
+    No kewords need to be given to use that method.
+
+    Method B)
+    ---------
+
+    Several regions in density-space can be highlighted, each is defined by its entry in:
+    - `levels` = the position in the normalized density (=when `norm` is applied to the
+       density) where this color is applied
+    - `sigmas` = the width of the gaussian region in normalized density. If a negative value
+       is given, it falls back to method A) for just that color.
+    - `fill` = the filling factors of the density. If a normalized density value is exactly
+       equal to an entry in `levels`, this cell will be always filled if its value in `fill`
+       is 1. If it is 0.5, it will be filled with approximately 50% probablility.
+       This is used to make the colored regions less opaque.
+
+    Note: the normalized density values are derived by calling `norm(density)` which should
+    map the density values to [0 ... 1]. To do the inverse, for example to compute which
+    density corresponding to a normalized value of 0.4, one can use the inverse of the norm
+    like this: `rho = norm.inverse(0.4)` or `rho = norm.inverse([0.4, 0.6]).data` for an array.
+
+    Note: the coordinates and interpolation function should work like this:
+            # coords contains the arrays
+            _x, _y, _z = coords
+            # z coordinate is replaced every time
+            _z = z2[iz]
+            # _x, _y, _z are transformed in a (N, 3) array and passed to the interpolation
+            new_layer = f_interp(_coords)[:, :, 0].T
+
+    iz : int
+        slice index within `z2`
+
+    z2 : array
+        the new vertical coordinate array
+
+    f_inter : callable
+        the interpolation function taking the coordinates as a (N, 3) array (N points)
+
+    norm : callable
+        the normalization function that maps density to 0...1
+
+    path : str | Path | None
+        the path into which to store the images, if None, don't write it out
+
+    levels : array
+        array of `N_colors` float entries that define the density values of each color
+
+    sigmas : array
+        array of `N_colors` floats that describe the density width
+
+    clip : array
+        if sigmas is used: after how many sigmas to clip the color density
+        if not and clip is of length 2: use those entries as lower, upper clip value
+
+    Returns:
+
+    color_density : np.ndarray
+        0.0 ... 1.0 - normalized color density, i.e. how much color should be printed where
+    """
+
+    if path is not None:
+        path = Path(path)
+
+    # update coordinates - only last entry changes
+    _x, _y, _ = coords
+    coords2 = np.array(np.meshgrid(_x, _y, z2[iz])).squeeze().reshape(3, -1).T
+
+    # interpolate: note that we transpose as this is how the image will be safed
+    new_layer = f_interp(coords2).reshape(len(_y), len(_x))
+
+    # normalize data
+    layer_norm = normalize(new_layer, norm)
+
+    if levels is None:
+        # method A: clip the normalized density to [clip[0], clip[1]] if wanted
+        if clip is not None:
+            if np.size(clip) != 2:
+                raise ValueError('without `levels`, `clip` needs to be (lower, upper)')
+            layer_norm.clip(min=clip[0], max=clip[1], out=layer_norm)
+
+        # we are not using the levels, but the density directly
+        color_density = layer_norm
+    else:
+        # method B: `clip` is the number of sigmas after which the color is cut off
+        sigmas = np.array(sigmas, ndmin=1)
+        clip = np.inf if clip is None else np.array(clip)
+
+        # compute the different density contours (but exclude 0.0 which should never be colored)
+        dist_sq = (np.array(levels)[None, None, :] -
+                   layer_norm[..., None])**2 / (2 * sigmas**2)
+        dist_sq[layer_norm == 0.0] = np.inf
+        too_far = (np.array(levels)[None, None, :] - layer_norm[..., None])**2 > (clip * sigmas)**2
+        dist_sq[too_far] = np.inf
+        color_density = 1. / (1 + dist_sq)
+
+        # the negative sigmas will be replaced with method A)
+        color_density[:, :, np.array(sigmas) < 0] = layer_norm[..., None]
+
+    return color_density
+
+
+def approx_view(data, Lx, fill=1.0, norm=None):
+    """Approximate the view from three sides
+
+    Parameters
+    ----------
+    data : np.ndarray
+        the 3D data to vizalize
+    Lx : float
+        length in cm in x-dimension
+    fill : float, optional
+        filling factor to reduce opacity, by default 1.0
+    norm : normalization, optional
+        if it is not None, this norm will be applied to the data, by default None
+
+    Returns
+    -------
+    f, ax
+        figure and axes of the plot
+    """
+
+    if norm is not None:
+        data = norm(data.ravel()).reshape(data.shape)
+
+    xi = np.arange(data.shape[0] + 1) - 0.5
+    yi = np.arange(data.shape[1] + 1) - 0.5
+    zi = np.arange(data.shape[2] + 1) - 0.5
+
+    # we needed something like 7-10 layers to become optically thick
+    # so we estimate the length to optical depth of 1 with 7 * dx
+    dpi_x = 600
+    dx = 2.54 / dpi_x
+    L_tau = 7 * dx
+    Ly = Lx / data.shape[0] * data.shape[1]
+    Lz = Lx / data.shape[0] * data.shape[2]
+
+    est_yz = data.sum(0) / data.shape[0] * Lx / L_tau
+    est_xz = data.sum(1) / data.shape[1] * Ly / L_tau
+    est_xy = data.sum(2) / data.shape[2] * Lz / L_tau
+
+    f = plt.figure(figsize=(
+        6 * (1 + data.shape[2] / data.shape[1]),
+        6 * (1 + data.shape[2] / data.shape[0])))
+
+    gs = gridspec.GridSpec(
+        2, 2,
+        width_ratios=[1, data.shape[2] / data.shape[1]],
+        height_ratios=[1, data.shape[2] / data.shape[0]])
+
+    gs.update(wspace=0.0, hspace=0.0)
+
+    opts = dict(vmin=0, vmax=1 / fill, cmap='gray_r')
+
+    ax1 = plt.subplot(gs[0, 0])
+    ax1.pcolormesh(xi, yi, est_xy.T, **opts)
+    ax1.set_aspect('equal')
+    ax1.xaxis.set_ticks([])
+    ax1.set_xlabel('z-axis')
+    ax1.set_xlabel('y-axis')
+
+    ax2 = plt.subplot(gs[0, 1])
+    ax2.pcolormesh(zi, yi, np.rot90(est_yz.T, axes=(1, 0)), **opts)
+    ax2.set_aspect('equal')
+    ax2.set_ylabel('y-axis')
+
+    ax2.xaxis.set_label_position('top')
+    ax2.xaxis.tick_top()
+    ax2.yaxis.set_label_position('right')
+    ax2.yaxis.tick_right()
+
+    ax3 = plt.subplot(gs[1, 0])
+    ax3.pcolormesh(xi, zi, est_xz.T, **opts)
+    ax3.set_aspect('equal')
+    ax3.set_xlabel('x-axis')
+    ax3.set_ylabel('z-axis')
+
+    gs.update(wspace=0.0, hspace=0.0)
+
+    return f, (ax1, ax2, ax3)
+
+
+def add_streamlines(coords, z2, iz, layer_dithered, streamlines, radius=None):
+    """adds streamlines to a dithered layer as a new material.
+
+    Parameters
+    ----------
+    coords : tuple
+        the coordinates (x, y, z) of the layer
+    z2 : array
+        the new
+    iz : _type_
+        _description_
+    layer_dithered : array
+        the `(nx, ny, n_material)`-sized material assignment for every pixel
+        so that `layer_dithered[nx,ny, :] = [0,1,0] would mean that the second of three materials
+        is assigned to pixel `(nx, ny)`.
+    streamlines : list of arrays
+        each element in the list is a `(n,3)` sized array with the 3D positions of `n` points of a streamline.
+    radius : float, optional
+        with of the streamline, by default 2.5
+
+    Returns
+    -------
+    layer_dithered
+        new layer_dithered that has now the streamlines as extra material
+    """
+
+    # begin adding streamlines ---
+    _x, _y, _ = coords
+    radius = radius or 2.5 * np.diff(_x)[0]
+    mask = np.zeros([len(_y), len(_x)], dtype=bool)
+
+    for line in streamlines:
+        mask = mask | fmodule.mark_streamline(_x, _y, z2[iz], radius, line).T
+
+    # clear other materials where the mask is true
+    # and attach the streamlines as new material
+    layer_dithered = np.where(mask[:, :, None], 0, layer_dithered)
+    layer_dithered = np.concatenate(
+        (layer_dithered, mask[:, :, None]), axis=-1)
+
+    return layer_dithered
+
+
+def layers2image(layer_dithered, path, iz, colors=None, f=None, bg=255):
+    """Convert a (nx, ny, n_materials)-sized layer to an (nx, ny, 3)-sized image
+
+    Parameters
+    ----------
+    layer_dithered : numpy.ndarray
+        the assignments of materials: for each pixel (nx, ny), the
+        assigment of materials, for example [0,1] assigns the second
+        of two materials.
+    path : str | path | None
+        output path of the folder where the image files will be stored
+        image will not be stored as file if it is `None`, just returned
+    iz : integer
+        running index that is appended to the file stem
+    colors : list | array
+        list (or array) or list of lists of RGB colors, by default grayscale will be used.
+        for each material (in `n_materials`), either
+            - a single color (and an entry of `[1]` in the `f` array), or
+            - a list of colors (and mixing ratios in the `f` array) need to be given.
+
+        For example `colors = [[1,1,1], [[1, 0, 0], [0, 1, 0]]]`, and `f=[[1], [0.2, 0.8]]`
+        will assign white to the first material and will dither the second material with 20%
+        red and 80% green.
+    f : list, optional
+        mixing ratio for each color, see above
+
+    bg : int, optional
+        _description_, by default 1
+
+    Returns
+    -------
+    np.ndarray
+        `(nx, ny, 3)` sized image
+    """
+    # handle colors and f
+    n_level = layer_dithered.shape[-1]
+    if colors is None:
+        colors = np.linspace(0.0, 1.0, n_level)[:, None] * np.ones(3)[None, :]
+        colors = (255 * colors).astype(int)
+    if f is None:
+        f = np.ones(n_level)
+
+    # now replace the colors
+    # 1. material index of each pixel: 0 = empty, k = k-th material.
+    #    `dither_colors` assigns at most one material per pixel.
+    index = np.zeros(layer_dithered.shape[:2], dtype=np.intp)
+    for k in range(n_level):
+        index += (k + 1) * (layer_dithered[:, :, k] > 0)
+
+    # 2. palette: row 0 is the background, then one row per color of each
+    #    material (a material can be a mix of several colors).
+    #    `row[k]` is the first palette row of the k-th material.
+    palette = [np.full(3, bg)]
+    row = [0]
+    for k in range(n_level):
+        row += [len(palette)]
+        if k < len(colors):
+            palette += list(np.array(colors[k], ndmin=2))
+        else:
+            palette += [np.zeros(3)]  # no color given: black
+    palette = np.array(palette).astype(np.uint8)
+
+    # 3. palette row of each pixel. For a mix of colors, each pixel of that
+    #    material randomly gets one of the colors with probabilities `f`.
+    pal_index = np.take(row, index)
+    for k in range(min(n_level, len(colors))):
+        fk = np.array(f[k], ndmin=1)
+        if len(fk) > 1:
+            mask = index == k + 1
+            choice = np.searchsorted(np.cumsum(fk), np.random.rand(mask.sum()))
+            pal_index[mask] += np.minimum(choice, len(fk) - 1)
+
+    # 4. look up the colors
+    im = np.take(palette, pal_index, axis=0)
+
+    # save as png
+    if path is not None:
+        imageio.imwrite(path / f'slice_{iz:04d}.png', im[::-1, :, :])
+
+    return im
+
+
+def makeslice(iz, z2, f_interp, coords, norm, path,
+              levels=None, sigmas=None, fill=1.0,
+              colors=None, f=None, bg=255, clip=None,
+              streamlines=None, radius=None):
+    """
+    Prints out one slice of the data (index `iz` within grid `z2`) and stores it as
+    a file `slice_{iz:04d}.png` in the folder `path`.
+
+    There are two ways:
+    - A) a direct mapping of `normalized density -> color density`.
+    - B) volumetric contours where the color density is scaled with a Gaussian
+         distribution around a given density value.
+
+    Method A)
+    ---------
+
+    No kewords need to be given to use that method.
+
+    Method B)
+    ---------
+
+    Several regions in density-space can be highlighted, each is defined by its entry in:
+    - `levels` = the position in the normalized density (=when `norm` is applied to the
+       density) where this color is applied
+    - `sigmas` = the width of the gaussian region in normalized density. If a negative value
+       is given, it falls back to method A) for just that color.
+    - `fill` = the filling factors of the density. If a normalized density value is exactly
+       equal to an entry in `levels`, this cell will be always filled if its value in `fill`
+       is 1. If it is 0.5, it will be filled with approximately 50% probablility.
+       This is used to make the colored regions less opaque.
+    - `colors` the color with which those regions are filled. The color needs to be given as a
+       fractional abundance of the materials used in the print. This is usually VeroCyan,
+       VeroMagenta, VeroYellow.
+
+    Note: the normalized density values are derived by calling `norm(density)` which should
+    map the density values to [0 ... 1]. To do the inverse, for example to compute which
+    density corresponds to a normalized value of 0.4, one can use the inverse of the norm
+    like this: `rho = norm.inverse(0.4)` or `rho = norm.inverse([0.4, 0.6]).data` for an array.
+
+    Note: the coordinates and interpolation function should work like this:
+            # coords contains the arrays
+            _x, _y, _z = coords
+            # z coordinate is replaced every time
+            _z = z2[iz]
+            # _x, _y, _z are transformed in a (N, 3) array and passed to the interpolation
+            new_layer = f_interp(_coords)[:, :, 0].T
+
+    iz : int
+        slice index within `z2`
+
+    z2 : array
+        the new vertical coordinate array
+
+    f_inter : callable
+        the interpolation function taking the coordinates as a (N, 3) array (N points)
+
+    norm : callable
+        the normalization function that maps density to 0...1
+
+    path : str | Path | None
+        the path into which to store the images, if None, don't write it out
+
+    levels : array
+        array of `N_colors` float entries that define the density values of each color
+
+    sigmas : array
+        array of `N_colors` floats that describe the density width
+
+    fill : float | array
+        float or array of  `N_colors` floats that describe the filling factor of each color
+
+    clip : array
+        after how many sigmas to clip the color density
+
+    colors : list (or list of lists) of colors
+        material mixing ratios: each density will be displayed as one color, but each color
+        might be a mix of several materials, for example a 50/50 mix of VeroYellow™ and VeroCyan™
+        will give a dark green.
+
+        After each density-level is dithered (i.e. three images that have no overlapping filled pixels),
+        each density can be translated to a mix of materials to create material-mixed colors.
+
+        Thus every component needs a list of colors, even if there is just one color. If less colors are given,
+        then the remaining components are not replaced.
+
+    f : list
+        a list of mixing fractions for each color.
+        - If `colors` is for example `[[VeroCyan]]`, then `f` should be `[[1.0]]` which means
+          that the entire first component is VeroCyan.
+        - If `colors` is `[[VeroCyan, VeroMagenta], [VeroCyan]]`, `f` could look like `[[0.2, 0.8], [1.0]]`
+        which means that the first component is 20% Cyan, 80% Magenta, and the second component is 100% Cyan.
+
+    bg : array
+        The background fill level, default=1 (white)
+
+    streamlines : array
+        list of arrays, each array is one streamline, each streamline
+        is of shape `(N,3)` where `N` can be different for every streamline. Every
+        row gives the x,y,z coordinates of the streamline.
+
+        The streamline color  needs to be given as additional entry in `colors`
+
+    radius : float
+        radius of the streamline in data space, defaults to a few cells (2.5 * delta x)
+
+    """
+
+    color_density = density2color(
+        iz, z2, f_interp, coords, norm, path,
+        levels=levels, sigmas=sigmas, clip=clip)
+
+    # create the dithered images
+    layer_dithered = fmodule.dither_colors(color_density * fill).astype(int)
+
+    # add streamlines
+    if streamlines is not None:
+        layer_dithered = add_streamlines(
+            coords, z2, iz, layer_dithered, streamlines, radius=radius)
+
+    im = layers2image(layer_dithered, path, iz, colors=colors, f=f, bg=bg)
+
+    return layer_dithered, im
+
+
+def makeslice_from_colordensity(path, color_density, iz, fill=1.0, colors=None, f=None, bg=255):
+    """
+    Given a normalized color density of shape `(nx, ny, n_materials)`, dither, assign colors, and
+    store as a file `slice_{iz:04d}.png` in the folder `path`.
+
+    path : str | Path | None
+        the path into which to store the images, if None, don't write it out
+    color_density : array
+        at each pixel `(nx, ny)` a density value, normalized to 0.0 ... 1.0.
+    iz : int
+        image is stored in the directory `path` as file `slice_0001.png` if `iz=1`
+    fill : float | array
+        float or array of  `N_colors` floats that describe the filling factor of each color
+    colors : list (or list of lists) of colors
+        material mixing ratios: each density will be displayed as one color, but each color
+        might be a mix of several materials, for example a 50/50 mix of VeroYellow™ and VeroCyan™
+        will give a dark green.
+
+        After each density-level is dithered (i.e. three images that have no overlapping filled pixels),
+        each density can be translated to a mix of materials to create material-mixed colors.
+
+        Thus every component needs a list of colors, even if there is just one color. If less colors are given,
+        then the remaining components are not replaced.
+    f : list
+        a list of mixing fractions for each color.
+        - If `colors` is for example `[[VeroCyan]]`, then `f` should be `[[1.0]]` which means
+          that the entire first component is VeroCyan.
+        - If `colors` is `[[VeroCyan, VeroMagenta], [VeroCyan]]`, `f` could look like `[[0.2, 0.8], [1.0]]`
+        which means that the first component is 20% Cyan, 80% Magenta, and the second component is 100% Cyan.
+    bg : array
+        The background fill level, default=1 (white)
+
+    returns
+    im : np.ndarray of the image
+    """
+
+    # create the dithered images
+    layer_dithered = fmodule.dither_colors(color_density * fill)
+
+    im = layers2image(layer_dithered, path, iz, colors=colors, f=f, bg=bg)
+
+    return layer_dithered, im
+
+
+def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices',
+            norm=None, f=1.0, n_threads=None, vmin=None, vmax=None, iz=None, x=None, y=None, z=None):
+    """produce the image stack for 3D printing the given dataset
+
+    Parameters
+    ----------
+    data : numpy array
+        3D data set
+    height : int, optional
+        height of the cube in cm, by default 10
+    dpi_x : int, optional
+        x resolution of the printer, by default 600
+    dpi_y : int, optional
+        y resolution of the printer, by default 300
+    dpi_z : int, optional
+        z resolution of the printer, by default 941
+    x, y, z : array
+        input grids of the data-cube, by default the cell indices
+    output_dir : str, optional
+        path of output directory, by default 'slices'
+    norm : norm or None or str, optional
+        use the given norm,
+        or a log norm if set to 'log' or None
+        or linear norm if set to 'lin', by default None
+    f : float, optional
+        filling factor, default 1.0
+    n_threads : None or int, optional
+        number of slices computed in parallel (threads), by default None
+        which uses all CPU cores. Use 1 for serial processing.
+    vmin : None or float, optional
+        minimum value if norm is not given, by default None
+    vmax : None or float, optional
+        maximum value if norm is not given, by default None
+    iz : None or int or int-array, optional
+        if int/int array is given, only this/these slice index/indices are produced, by default None
+
+    Raises
+    ------
+    ValueError
+        if norm is invalid string
+    """
+
+    # define the norm. Priority for the limits: arguments `vmin`/`vmax`,
+    # then the limits of a given norm, then defaults derived from the data.
+
+    if norm is None or isinstance(norm, str):
+
+        if norm in ['lin', 'linear']:
+            print('using linear norm ', end='')
+            norm = Normalize(clip=True)
+        elif norm in ['log', 'logarithmic']:
+            print('using logarithmic norm ', end='')
+            norm = LogNorm(clip=True)
+        elif norm is None:
+            print('no norm given, using logarithmic norm ', end='')
+            norm = LogNorm(clip=True)
+        else:
+            raise ValueError(
+                'norm is not a valid input argument for normalization')
+    else:
+        # copy, so that we do not modify the user's norm
+        norm = copy.copy(norm)
+
+    if vmax is None:
+        vmax = norm.vmax if norm.vmax is not None else 10**np.ceil(
+            np.log10(data.max()))
+    if vmin is None:
+        vmin = norm.vmin if norm.vmin is not None else 1e-2 * vmax
+
+    # set the limits explicitly: otherwise matplotlib would autoscale
+    # the norm on the first slice only
+    norm.vmin = vmin
+    norm.vmax = vmax
+
+    print(f'{type(norm).__name__} from {vmin:.2g} to {vmax:.2g}')
+
+    # create original grid and interpolation function
+
+    x = np.arange(data.shape[0]) if x is None else np.asarray(x, dtype=float)
+    y = np.arange(data.shape[1]) if y is None else np.asarray(y, dtype=float)
+    z = np.arange(data.shape[2]) if z is None else np.asarray(z, dtype=float)
+
+    lx = x[-1] - x[0]
+    ly = y[-1] - y[0]
+    lz = z[-1] - z[0]
+
+    # the fortran interpolation needs double precision in fortran order;
+    # convert once here, otherwise f2py copies the full array for every slice
+    data = np.asfortranarray(data, dtype=np.float64)
+
+    def f_interp(coords):
+        return fmodule.interpolate(x, y, z, data, coords)
+
+    # calculate new grids
+
+    n_z = int(dpi_z * height / 2.54)
+    n_x = int(n_z * lx / lz / dpi_z * dpi_x)
+    n_y = int(n_z * ly / lz / dpi_z * dpi_y)
+
+    n_x += n_x % 2  # add 1 to make it even if it isn't
+    n_y += n_y % 2  # add 1 to make it even if it isn't
+
+    # the printer grid spans the same range as the data grid
+    x2 = np.linspace(x[0], x[-1], n_x)
+    y2 = np.linspace(y[0], y[-1], n_y)
+    z2 = np.linspace(z[0], z[-1], n_z)
+    coords = (x2, y2, z2)
+
+    print(
+        f'original data: {data.shape[0]} x {data.shape[1]} x {data.shape[2]}')
+    print(f'interpoation to: {n_x} x {n_y} x {n_z}')
+    print(
+        f'print size: {n_x * 2.54 / dpi_x:.2f} x {n_y * 2.54 / dpi_y:.2f} x {n_z * 2.54 / dpi_z:.2f} cm')
+    print(f'saving into {output_dir}')
+    path = Path(output_dir)
+
+    # make output directory available & clean
+
+    if not path.is_dir():
+        path.mkdir()
+    else:
+        files = list(path.glob('slice*.png'))
+        if len(files) > 0:
+            print('directory exists, deleting old files')
+            for file in files:
+                file.unlink()
+
+    # which layers to produce. We keep the full `z2` so that each file is
+    # named after its index in the full stack (slice_0500.png for iz=500).
+    if iz is None:
+        indices = np.arange(n_z)
+    else:
+        indices = np.array(iz, ndmin=1)
+        print(
+            f'only printing {len(indices) * 2.54 / dpi_z:.2f} cm of it')
+
+    n = len(indices)
+    n_threads = max(1, min(n_threads or os.cpu_count() or 1, n))
+
+    def work(i):
+        makeslice(i, z2, f_interp, coords, norm, path, fill=f)
+
+    # Slices are computed in parallel threads. This works because the
+    # expensive parts release the GIL: the fortran routines (`!f2py threadsafe`),
+    # numpy, and the PNG compression. Each thread then uses a single core,
+    # so the OpenMP parallelization inside the fortran code is switched off
+    # meanwhile, otherwise the threads would compete for the cores.
+    fmodule.set_threads()
+    omp_threads = int(fmodule.numthreads)
+    if n_threads > 1:
+        fmodule.numthreads = 1
+    try:
+        with ThreadPoolExecutor(n_threads) as pool:
+            list(tqdm(pool.map(work, indices), total=n))
+    finally:
+        fmodule.numthreads = omp_threads
+
+
+def show_histogram(data, norm, colors=None, levels=None, sigmas=None, clips=None, f=None, fill=1.0):
+    """Shows a histogram of the data and indicates the color levels
+
+    Parameters
+    ----------
+    data : array
+        the data to be shown
+    norm : matplotlib.colors.Normalize
+        norm that is used to normalized `data` on a [0,1] range
+    colors : array-like
+        list of colors, shape = `(N_color, 3)`
+    levels : array-like
+        the normalized density level of each color, shape=`(N_color)`
+    sigmas : array-like
+        the width around each level in normalized space, shape=`(N_color)`
+    clips : array-like
+        after how many sigmas should the color be cut off, shape=`(N_color)`
+    fill : float | array
+        filling factor of each layer
+    f : list
+        the mixing fractions of each color. 1 by default for a single color.
+    """
+    if clips is None:
+        clips = np.inf * np.ones_like(levels)
+
+    bins = np.linspace(0, 1, 100)
+    counts, _ = np.histogram(np.array(norm(data.ravel())), bins=bins)
+
+    if levels is not None:
+        if colors is None:
+            # get default colors
+            mix = np.array([to_rgb(c) for c in plt.rcParams['axes.prop_cycle'].by_key()[
+                           'color'][:len(levels)]])
+        else:
+            # mix colors
+            if f is None:
+                f = [list(np.ones(np.array(col, ndmin=2).shape[0]) /
+                          np.array(col, ndmin=2).shape[0]) for col in colors]
+            mix = [(np.array(c, ndmin=2) * np.array(_f, ndmin=2).T).sum(0)
+                   for c, _f in zip(colors, f)]
+
+    fig, ax = plt.subplots(dpi=150)
+
+    ax.bar(np.array(bins[:-1]), counts, width=np.diff(bins), alpha=0.3)
+    ax.step(0.5 * (bins[1:] + bins[:-1]), counts, c='k', lw=1)
+    ax.set_xlim(0, 1)
+    ax.set_yscale('log')
+    ax.set_xlabel('normalized density')
+    ax.set_ylim(ax.get_ylim())
+
+    # if we do level-based coloring ....
+    if (levels is not None) and (sigmas is not None):
+
+        clips = np.array(clips, ndmin=1)
+        sigmas = np.array(sigmas, ndmin=1)
+        levels = np.array(levels, ndmin=1)
+
+        for i, (_level, _sig, _clip) in enumerate(zip(levels, sigmas, clips)):
+            _col = mix[i]
+            if _col.max() > 1:
+                _col = _col / 255
+            ax.axvline(_level, ls='--', c=_col)
+
+            _y = 10**(np.mean(np.log10(ax.get_ylim())) * (1 + 0.1 * i))
+
+            ax.errorbar(_level, _y,
+                        xerr=[
+                            [_sig],
+                            [_sig]], c=_col, capsize=5)
+            ax.errorbar(_level, _y,
+                        xerr=[
+                            [_clip * _sig],
+                            [_clip * _sig]], c=_col, capsize=5, alpha=0.5)
+
+        # estimate the filling factor
+        dn = np.array(norm(data.ravel())).reshape(data.shape)
+        dist_sq = (np.array(levels)[None, None, :] -
+                   dn[..., None])**2 / (2 * sigmas**2)
+        dist_sq[dn == 0.0] = np.inf
+        dist_sq[dist_sq > np.array(clips)**2] = np.inf
+        color_density = 1. / (1 + dist_sq) * fill
+        ff = color_density.sum() / np.prod(data.shape)
+    else:
+        ff = (norm(data.ravel(), clip=True)).sum() / np.prod(data.shape)
+
+    ax2 = ax.secondary_xaxis('top', functions=(norm.inverse, norm))
+    ax2.set_xlabel('original density')
+
+    if type(norm).__name__ in ['Normalize', 'AsinhNorm']:
+        ticks = np.array(norm.inverse([0, 1]))
+    elif type(norm).__name__ == 'LogNorm':
+        ticks = 10.**np.arange(*
+                               np.round(np.log10(np.array(norm.inverse([0, 1])))) + [0, 1])
+        ax2.get_xaxis().set_major_locator(ticker.LogLocator())
+        ax2.get_xaxis().set_ticks(ticks)
+    else:
+        raise ValueError('unknown norm type given')
+
+    ax.text(
+        0.05, 0.95, f'approximate filling factor = {ff:.2%}', va='top', transform=ax.transAxes)

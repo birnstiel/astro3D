@@ -138,3 +138,79 @@ def test_empty_indices():
     with pytest.raises(ValueError):
         stack.empty_indices = [2]
     stack.show_info(empty_indices=np.array([0]))  # an array argument works
+
+
+# --- views of image stacks ---------------------------------------------------
+
+@pytest.fixture
+def saved_stack(rng, tmp_path):
+    """a random 3-color stack, saved as PNGs: `IStack` reads it back as a view
+    with flipped y axis (negative stride)"""
+    palette = np.array([[255, 255, 255], [0, 0, 0], [0, 255, 255]], dtype=np.uint8)
+    imgs = palette[rng.integers(0, 3, (24, 16, 40))]
+    image_stack.IStack(imgs).save_images(tmp_path / 'saved')
+    return image_stack.IStack(tmp_path / 'saved'), imgs
+
+
+@pytest.mark.parametrize('backward', [False, True])
+@pytest.mark.parametrize('view', ['xy', 'xz', 'yz'])
+def test_views_of_flipped_stack(saved_stack, view, backward):
+    """a stack read from files (flipped y axis, rendered without copy) gives the
+    same views as the same data as plain (C-ordered) array"""
+    stack, imgs = saved_stack
+    assert stack.imgs.strides[1] < 0
+    stack.empty_indices = [stack.color_index([255, 255, 255])]
+    plain = image_stack.IStack(np.ascontiguousarray(imgs))
+    plain.empty_indices = [plain.color_index([255, 255, 255])]
+    a, extent_a, _ = stack._get_view(view=view, backward=backward)
+    b, extent_b, _ = plain._get_view(view=view, backward=backward)
+    np.testing.assert_array_equal(a, b)
+    assert extent_a == extent_b
+
+
+def test_view_does_not_copy_stack(rng, tmp_path):
+    """rendering a view of a stack read from files allocates much less memory
+    than the stack itself (f2py used to copy the whole stack per view).
+    The stack is 40^3, so that the rendered images are small compared to it."""
+    import tracemalloc
+    imgs = np.array([[0, 0, 0], [255, 255, 255]], dtype=np.uint8)[rng.integers(0, 2, (40, 40, 40))]
+    image_stack.IStack(imgs).save_images(tmp_path / 'big')
+    stack = image_stack.IStack(tmp_path / 'big')
+    stack.colors
+    tracemalloc.start()
+    for view in ['xy', 'xz', 'yz']:
+        stack._get_view(view=view)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 0.5 * stack.imgs.nbytes
+
+
+# --- density2color -----------------------------------------------------------
+
+def _density2color(small_cube, **kwargs):
+    """color density of layer 5 of the test cube (16 layers, linear norm 0...max)"""
+    x = np.arange(16.0)
+    data = np.asfortranarray(small_cube, dtype=float)
+    norm = Normalize(0, small_cube.max(), clip=True)
+    return image_stack.density2color(
+        5, x, lambda c: fmodule.interpolate(x, x, x, data, c), (x, x, x), norm, None, **kwargs)
+
+
+def test_density2color_clip_range(small_cube):
+    """without levels (direct mapping), `clip=(lower, upper)` limits the color density"""
+    full = _density2color(small_cube)
+    clipped = _density2color(small_cube, clip=(0.2, 0.6))
+    assert full.min() < 0.2 and full.max() > 0.6   # the clipping changes something
+    np.testing.assert_allclose(clipped, np.clip(full, 0.2, 0.6))
+    with pytest.raises(ValueError, match='lower, upper'):
+        _density2color(small_cube, clip=3)
+
+
+def test_density2color_levels_clip(small_cube):
+    """with levels, `clip` cuts off each color at `clip` sigmas from its level"""
+    kw = dict(levels=[0.5], sigmas=[0.05])
+    wide = _density2color(small_cube, **kw)
+    cut = _density2color(small_cube, clip=1.0, **kw)
+    dist = np.abs(_density2color(small_cube) - 0.5)[..., None]
+    assert np.all(cut[dist > 0.05] == 0)                      # beyond 1 sigma: no color
+    np.testing.assert_allclose(cut[dist <= 0.05], wide[dist <= 0.05])

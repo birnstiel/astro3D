@@ -3,6 +3,13 @@ py_subdir = 'astro3d'
 py3.install_sources([
   '__init__.py',
   'image_stack.py',
+  'colors.py',
+  'slicing.py',
+  'streamlines.py',
+  'logos.py',
+  'geometry.py',
+  'point_cloud.py',
+  'istack.py',
   'datasets.py',
   ], subdir: py_subdir)
 

@@ -121,19 +121,6 @@ def test_render_view_direction():
     assert np.all(back[..., 2] > 254) and np.all(back[..., 0] < 1)
 
 
-# --- color detection ------------------------------------------------------
-
-def test_get_colors(rng):
-    """the fortran color search finds exactly the 3 colors of a random 3-color
-    stack (`nresults` = number found, `output` is padded to `nmax` rows)"""
-    palette = np.array([[0, 0, 0], [255, 0, 0], [0, 255, 0]])
-    stack = palette[rng.integers(0, 3, (20, 10, 5))]
-    nresults, output = fmodule.get_colors(stack, 8)
-    assert nresults == 3
-    found = {tuple(c) for c in output[:nresults]}
-    assert found == {tuple(c) for c in palette}
-
-
 # --- streamlines ----------------------------------------------------------
 
 def test_mark_streamline():

@@ -2,9 +2,13 @@ import os as _os
 from pathlib import Path as _Path
 from importlib import metadata as _md
 
-from ._fortran import fmodule
-from . import image_stack
-from . import datasets
+# a larger OpenMP stack size prevents crashes in the fortran code. This has to
+# be set before the OpenMP runtime starts, i.e. before any fortran routine runs.
+_os.environ['OMP_STACKSIZE'] = '256M'
+
+from ._fortran import fmodule  # noqa: E402
+from . import image_stack  # noqa: E402
+from . import datasets  # noqa: E402
 
 __version__ = _md.version('astro3d')
 
