@@ -1,4 +1,4 @@
-[![tests](https://github.com/birnstiel/astro3D/actions/workflows/tests.yml/badge.svg?branch=v2)](https://github.com/birnstiel/astro3D/actions/workflows/tests.yml)
+[![tests](https://github.com/birnstiel/astro3D/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/birnstiel/astro3D/actions/workflows/tests.yml)
 
 # astro3d: 3D printing astrophysical data
 
