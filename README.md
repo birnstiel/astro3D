@@ -1,4 +1,5 @@
 [![tests](https://github.com/birnstiel/astro3D/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/birnstiel/astro3D/actions/workflows/tests.yml)
+[![docs](https://github.com/birnstiel/astro3D/actions/workflows/docs.yml/badge.svg?branch=main)](https://birnstiel.github.io/astro3D/)
 
 # astro3d: 3D printing astrophysical data
 
@@ -52,7 +53,9 @@ stack.three_views()
 
 ## Documentation
 
-The [notebooks](notebooks/) show complete examples:
+The documentation is at **[birnstiel.github.io/astro3D](https://birnstiel.github.io/astro3D/)**.
+It is built around the example [notebooks](notebooks/), which are executed
+for every build (`pixi run docs` builds it locally):
 
 | notebook | content |
 |---|---|

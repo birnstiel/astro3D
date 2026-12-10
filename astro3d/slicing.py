@@ -37,74 +37,62 @@ def normalize(data, norm):
 
 
 def density2color(iz, z2, f_interp, coords, norm, path, levels=None, sigmas=None, clip=None):
-    """
-    Computes the color density of one slice of the data (index `iz` within new z-grid `z2`).
+    """    Compute the color density of one slice of the data (index `iz` within the new z-grid `z2`).
 
-    There are two ways:
-    - A) a direct mapping of `normalized density -> color density`.
-    - B) volumetric contours where the color density is scaled with a Gaussian
-         distribution around a given density value.
+    There are two methods:
 
-    Method A)
-    ---------
+    A) a direct mapping of `normalized density -> color density`. No
+       keywords need to be given to use this method.
+    B) volumetric contours, where the color density is a Gaussian around
+       given values of the normalized density. Several regions in density
+       space can be highlighted, each is defined by its entry in
 
-    No kewords need to be given to use that method.
+       - `levels`: the position in normalized density (i.e. after `norm` is
+         applied to the density) where this color is applied
+       - `sigmas`: the width of the Gaussian region in normalized density.
+         If a value is negative, method A is used for just that color.
 
-    Method B)
-    ---------
+    The normalized density is `norm(density)`, which should map the density
+    to [0 ... 1]. To do the inverse, for example to compute which density
+    corresponds to a normalized value of 0.4, use the inverse of the norm:
+    `rho = norm.inverse(0.4)` or `rho = norm.inverse([0.4, 0.6]).data` for
+    an array.
 
-    Several regions in density-space can be highlighted, each is defined by its entry in:
-    - `levels` = the position in the normalized density (=when `norm` is applied to the
-       density) where this color is applied
-    - `sigmas` = the width of the gaussian region in normalized density. If a negative value
-       is given, it falls back to method A) for just that color.
-    - `fill` = the filling factors of the density. If a normalized density value is exactly
-       equal to an entry in `levels`, this cell will be always filled if its value in `fill`
-       is 1. If it is 0.5, it will be filled with approximately 50% probablility.
-       This is used to make the colored regions less opaque.
+    The coordinates and interpolation function are used like this::
 
-    Note: the normalized density values are derived by calling `norm(density)` which should
-    map the density values to [0 ... 1]. To do the inverse, for example to compute which
-    density corresponding to a normalized value of 0.4, one can use the inverse of the norm
-    like this: `rho = norm.inverse(0.4)` or `rho = norm.inverse([0.4, 0.6]).data` for an array.
+        _x, _y, _ = coords             # only x and y are used
+        # all points of the layer at height z2[iz] as (N, 3) array
+        coords2 = np.array(np.meshgrid(_x, _y, z2[iz])).squeeze().reshape(3, -1).T
+        new_layer = f_interp(coords2).reshape(len(_y), len(_x))
 
-    Note: the coordinates and interpolation function should work like this:
-            # coords contains the arrays
-            _x, _y, _z = coords
-            # z coordinate is replaced every time
-            _z = z2[iz]
-            # _x, _y, _z are transformed in a (N, 3) array and passed to the interpolation
-            new_layer = f_interp(_coords)[:, :, 0].T
-
+    Parameters
+    ----------
     iz : int
         slice index within `z2`
-
     z2 : array
         the new vertical coordinate array
-
-    f_inter : callable
-        the interpolation function taking the coordinates as a (N, 3) array (N points)
-
+    f_interp : callable
+        the interpolation function taking the coordinates as a `(N, 3)` array (N points)
+    coords : tuple
+        the new grid `(x2, y2, z2)`, only `x2` and `y2` are used
     norm : callable
         the normalization function that maps density to 0...1
-
     path : str | Path | None
-        the path into which to store the images, if None, don't write it out
+        the folder into which to store the image, if None, don't write it out
+    levels : array, optional
+        array of `N_colors` floats that define the normalized density of each color
+    sigmas : array, optional
+        array of `N_colors` floats that describe the width in normalized density
+    clip : array, optional
+        method B: after how many sigmas to clip the color density.
+        Method A: if of length 2, use those entries as lower and upper clip value
+        of the normalized density.
 
-    levels : array
-        array of `N_colors` float entries that define the density values of each color
-
-    sigmas : array
-        array of `N_colors` floats that describe the density width
-
-    clip : array
-        if sigmas is used: after how many sigmas to clip the color density
-        if not and clip is of length 2: use those entries as lower, upper clip value
-
-    Returns:
-
-    color_density : np.ndarray
-        0.0 ... 1.0 - normalized color density, i.e. how much color should be printed where
+    Returns
+    -------
+    numpy.ndarray
+        normalized color density (0.0 ... 1.0), i.e. how much color should be
+        printed where, of shape `(ny, nx, N_colors)` for method B
     """
 
     if path is not None:
@@ -288,8 +276,9 @@ def layers2image(layer_dithered, path, iz, colors=None, f=None, bg=255):
     colors : list | array
         list (or array) or list of lists of RGB colors, by default grayscale will be used.
         for each material (in `n_materials`), either
-            - a single color (and an entry of `[1]` in the `f` array), or
-            - a list of colors (and mixing ratios in the `f` array) need to be given.
+
+        - a single color (and an entry of `[1]` in the `f` array), or
+        - a list of colors (and mixing ratios in the `f` array) need to be given.
 
         For example `colors = [[1,1,1], [[1, 0, 0], [0, 1, 0]]]`, and `f=[[1], [0.2, 0.8]]`
         will assign white to the first material and will dither the second material with 20%
@@ -297,8 +286,8 @@ def layers2image(layer_dithered, path, iz, colors=None, f=None, bg=255):
     f : list, optional
         mixing ratio for each color, see above
 
-    bg : int, optional
-        _description_, by default 1
+    bg : int | array, optional
+        the background color (where no material is assigned), by default 255 (white)
 
     Returns
     -------
@@ -357,107 +346,100 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
               levels=None, sigmas=None, fill=1.0,
               colors=None, f=None, bg=255, clip=None,
               streamlines=None, radius=None):
-    """
-    Prints out one slice of the data (index `iz` within grid `z2`) and stores it as
+    """    Compute one slice of the data (index `iz` within grid `z2`) and store it as
     a file `slice_{iz:04d}.png` in the folder `path`.
 
-    There are two ways:
-    - A) a direct mapping of `normalized density -> color density`.
-    - B) volumetric contours where the color density is scaled with a Gaussian
-         distribution around a given density value.
+    The color density is computed with `density2color`, then dithered and
+    converted to an image with `layers2image`.
 
-    Method A)
-    ---------
+    There are two methods:
 
-    No kewords need to be given to use that method.
+    A) a direct mapping of `normalized density -> color density`. No
+       keywords need to be given to use this method.
+    B) volumetric contours, where the color density is a Gaussian around
+       given values of the normalized density. Several regions in density
+       space can be highlighted, each is defined by its entry in
 
-    Method B)
-    ---------
+       - `levels`: the position in normalized density (i.e. after `norm` is
+         applied to the density) where this color is applied
+       - `sigmas`: the width of the Gaussian region in normalized density.
+         If a value is negative, method A is used for just that color.
+       - `fill` (only in `makeslice`): the filling factors. If a normalized
+         density is exactly equal to an entry in `levels`, the cell is always
+         filled if its value in `fill` is 1, and with about 50% probability if
+         it is 0.5. This makes the colored regions less opaque.
 
-    Several regions in density-space can be highlighted, each is defined by its entry in:
-    - `levels` = the position in the normalized density (=when `norm` is applied to the
-       density) where this color is applied
-    - `sigmas` = the width of the gaussian region in normalized density. If a negative value
-       is given, it falls back to method A) for just that color.
-    - `fill` = the filling factors of the density. If a normalized density value is exactly
-       equal to an entry in `levels`, this cell will be always filled if its value in `fill`
-       is 1. If it is 0.5, it will be filled with approximately 50% probablility.
-       This is used to make the colored regions less opaque.
-    - `colors` the color with which those regions are filled. The color needs to be given as a
-       fractional abundance of the materials used in the print. This is usually VeroCyan,
-       VeroMagenta, VeroYellow.
+    The normalized density is `norm(density)`, which should map the density
+    to [0 ... 1]. To do the inverse, for example to compute which density
+    corresponds to a normalized value of 0.4, use the inverse of the norm:
+    `rho = norm.inverse(0.4)` or `rho = norm.inverse([0.4, 0.6]).data` for
+    an array.
 
-    Note: the normalized density values are derived by calling `norm(density)` which should
-    map the density values to [0 ... 1]. To do the inverse, for example to compute which
-    density corresponds to a normalized value of 0.4, one can use the inverse of the norm
-    like this: `rho = norm.inverse(0.4)` or `rho = norm.inverse([0.4, 0.6]).data` for an array.
+    The coordinates and interpolation function are used like this::
 
-    Note: the coordinates and interpolation function should work like this:
-            # coords contains the arrays
-            _x, _y, _z = coords
-            # z coordinate is replaced every time
-            _z = z2[iz]
-            # _x, _y, _z are transformed in a (N, 3) array and passed to the interpolation
-            new_layer = f_interp(_coords)[:, :, 0].T
+        _x, _y, _ = coords             # only x and y are used
+        # all points of the layer at height z2[iz] as (N, 3) array
+        coords2 = np.array(np.meshgrid(_x, _y, z2[iz])).squeeze().reshape(3, -1).T
+        new_layer = f_interp(coords2).reshape(len(_y), len(_x))
 
+    Parameters
+    ----------
     iz : int
         slice index within `z2`
-
     z2 : array
         the new vertical coordinate array
-
-    f_inter : callable
-        the interpolation function taking the coordinates as a (N, 3) array (N points)
-
+    f_interp : callable
+        the interpolation function taking the coordinates as a `(N, 3)` array (N points)
+    coords : tuple
+        the new grid `(x2, y2, z2)`, only `x2` and `y2` are used
     norm : callable
         the normalization function that maps density to 0...1
-
     path : str | Path | None
-        the path into which to store the images, if None, don't write it out
+        the folder into which to store the image, if None, don't write it out
+    levels : array, optional
+        array of `N_colors` floats that define the normalized density of each color
+    sigmas : array, optional
+        array of `N_colors` floats that describe the width in normalized density
+    fill : float | array, optional
+        float or array of `N_colors` floats that describe the filling factor of each color
+    colors : list (or list of lists) of colors, optional
+        material mixing ratios: each density will be displayed as one color, but
+        each color might be a mix of several materials, for example a 50/50 mix
+        of VeroYellow and VeroCyan will give a dark green.
 
-    levels : array
-        array of `N_colors` float entries that define the density values of each color
+        After each density level is dithered (i.e. images that have no
+        overlapping filled pixels), each density can be translated to a mix of
+        materials to create material-mixed colors.
 
-    sigmas : array
-        array of `N_colors` floats that describe the density width
-
-    fill : float | array
-        float or array of  `N_colors` floats that describe the filling factor of each color
-
-    clip : array
-        after how many sigmas to clip the color density
-
-    colors : list (or list of lists) of colors
-        material mixing ratios: each density will be displayed as one color, but each color
-        might be a mix of several materials, for example a 50/50 mix of VeroYellow™ and VeroCyan™
-        will give a dark green.
-
-        After each density-level is dithered (i.e. three images that have no overlapping filled pixels),
-        each density can be translated to a mix of materials to create material-mixed colors.
-
-        Thus every component needs a list of colors, even if there is just one color. If less colors are given,
-        then the remaining components are not replaced.
-
-    f : list
+        Thus every component needs a list of colors, even if there is just one
+        color. If fewer colors are given, the remaining components are not
+        replaced.
+    f : list, optional
         a list of mixing fractions for each color.
-        - If `colors` is for example `[[VeroCyan]]`, then `f` should be `[[1.0]]` which means
-          that the entire first component is VeroCyan.
-        - If `colors` is `[[VeroCyan, VeroMagenta], [VeroCyan]]`, `f` could look like `[[0.2, 0.8], [1.0]]`
-        which means that the first component is 20% Cyan, 80% Magenta, and the second component is 100% Cyan.
 
-    bg : array
-        The background fill level, default=1 (white)
+        - If `colors` is for example `[[VeroCyan]]`, then `f` should be
+          `[[1.0]]`, which means that the entire first component is VeroCyan.
+        - If `colors` is `[[VeroCyan, VeroMagenta], [VeroCyan]]`, `f` could be
+          `[[0.2, 0.8], [1.0]]`, which means that the first component is 20%
+          Cyan, 80% Magenta, and the second component is 100% Cyan.
+    bg : int | array, optional
+        the background color (where no material is assigned), by default 255 (white)
+    clip : array, optional
+        after how many sigmas to clip the color density, see `density2color`
+    streamlines : list, optional
+        list of arrays, each array is one streamline of shape `(N, 3)`, where
+        `N` can be different for every streamline. Every row gives the x, y, z
+        coordinates of a point on the streamline. The streamline color needs to
+        be given as additional entry in `colors`.
+    radius : float, optional
+        radius of the streamlines in data space, defaults to a few cells (2.5 * delta x)
 
-    streamlines : array
-        list of arrays, each array is one streamline, each streamline
-        is of shape `(N,3)` where `N` can be different for every streamline. Every
-        row gives the x,y,z coordinates of the streamline.
-
-        The streamline color  needs to be given as additional entry in `colors`
-
-    radius : float
-        radius of the streamline in data space, defaults to a few cells (2.5 * delta x)
-
+    Returns
+    -------
+    layer_dithered : numpy.ndarray
+        the dithered material assignment of shape `(ny, nx, n_materials)`
+    im : numpy.ndarray
+        the image of shape `(ny, nx, 3)`
     """
 
     color_density = density2color(
@@ -478,39 +460,50 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
 
 
 def makeslice_from_colordensity(path, color_density, iz, fill=1.0, colors=None, f=None, bg=255):
-    """
-    Given a normalized color density of shape `(nx, ny, n_materials)`, dither, assign colors, and
-    store as a file `slice_{iz:04d}.png` in the folder `path`.
+    """    Dither a normalized color density, assign colors, and store the image.
 
+    Given a normalized color density of shape `(nx, ny, n_materials)`, dither,
+    assign colors, and store as a file `slice_{iz:04d}.png` in the folder `path`.
+
+    Parameters
+    ----------
     path : str | Path | None
-        the path into which to store the images, if None, don't write it out
+        the folder into which to store the image, if None, don't write it out
     color_density : array
-        at each pixel `(nx, ny)` a density value, normalized to 0.0 ... 1.0.
+        at each pixel `(nx, ny)` a density value for each material, normalized to 0.0 ... 1.0
     iz : int
-        image is stored in the directory `path` as file `slice_0001.png` if `iz=1`
-    fill : float | array
-        float or array of  `N_colors` floats that describe the filling factor of each color
-    colors : list (or list of lists) of colors
-        material mixing ratios: each density will be displayed as one color, but each color
-        might be a mix of several materials, for example a 50/50 mix of VeroYellow™ and VeroCyan™
-        will give a dark green.
+        the image is stored in the folder `path` as file `slice_0001.png` if `iz=1`
+    fill : float | array, optional
+        float or array of `N_colors` floats that describe the filling factor of each color
+    colors : list (or list of lists) of colors, optional
+        material mixing ratios: each density will be displayed as one color, but
+        each color might be a mix of several materials, for example a 50/50 mix
+        of VeroYellow and VeroCyan will give a dark green.
 
-        After each density-level is dithered (i.e. three images that have no overlapping filled pixels),
-        each density can be translated to a mix of materials to create material-mixed colors.
+        After each density level is dithered (i.e. images that have no
+        overlapping filled pixels), each density can be translated to a mix of
+        materials to create material-mixed colors.
 
-        Thus every component needs a list of colors, even if there is just one color. If less colors are given,
-        then the remaining components are not replaced.
-    f : list
+        Thus every component needs a list of colors, even if there is just one
+        color. If fewer colors are given, the remaining components are not
+        replaced.
+    f : list, optional
         a list of mixing fractions for each color.
-        - If `colors` is for example `[[VeroCyan]]`, then `f` should be `[[1.0]]` which means
-          that the entire first component is VeroCyan.
-        - If `colors` is `[[VeroCyan, VeroMagenta], [VeroCyan]]`, `f` could look like `[[0.2, 0.8], [1.0]]`
-        which means that the first component is 20% Cyan, 80% Magenta, and the second component is 100% Cyan.
-    bg : array
-        The background fill level, default=1 (white)
 
-    returns
-    im : np.ndarray of the image
+        - If `colors` is for example `[[VeroCyan]]`, then `f` should be
+          `[[1.0]]`, which means that the entire first component is VeroCyan.
+        - If `colors` is `[[VeroCyan, VeroMagenta], [VeroCyan]]`, `f` could be
+          `[[0.2, 0.8], [1.0]]`, which means that the first component is 20%
+          Cyan, 80% Magenta, and the second component is 100% Cyan.
+    bg : int | array, optional
+        the background color (where no material is assigned), by default 255 (white)
+
+    Returns
+    -------
+    layer_dithered : numpy.ndarray
+        the dithered material assignment
+    im : numpy.ndarray
+        the image of shape `(nx, ny, 3)`
     """
 
     # create the dithered images

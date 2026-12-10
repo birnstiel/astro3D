@@ -16,7 +16,9 @@ frame_*.jpg
 slice_*.png
 *.zip
 __pycache__/
-/docs/
+# documentation build and the notebooks copied there by docs/conf.py
+docs/_build/
+docs/examples/
 
 # pixi: keep only the project config (environments are detached)
 .pixi/*
