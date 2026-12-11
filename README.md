@@ -61,6 +61,7 @@ for every build (`pixi run docs` builds it locally):
 |---|---|
 | `01-01_slices_turbulent_box` | slicing a density field into a printable image stack |
 | `01-02_analyze_turbulent_box` | inspecting and modifying an image stack, adding a logo |
+| `02-00_streamlines_MHD` | computing magnetic field lines (optional) |
 | `02-01_slices_MHD` | multi-color contours and magnetic field lines |
 | `02-02_analyze_MHD` | inspecting the MHD image stack |
 

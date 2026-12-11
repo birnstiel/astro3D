@@ -15,6 +15,9 @@ you can download and run yourself (the data is downloaded automatically).
 |---|---|
 | [Slicing a turbulent box](examples/01-01_slices_turbulent_box.ipynb) | from a 3D density field to a printable image stack: normalization, interpolation to the printer resolution, dithering |
 | [Analyzing the image stack](examples/01-02_analyze_turbulent_box.ipynb) | reading an image stack, statistics, replacing colors, previews, adding a logo |
+| [Magnetic field lines](examples/02-00_streamlines_MHD.ipynb) | computing field lines of an MHD simulation (optional, the result is also available for download) |
+| [Slicing an MHD simulation](examples/02-01_slices_MHD.ipynb) | density contours in several colors and magnetic field lines |
+| [Analyzing the MHD image stack](examples/02-02_analyze_MHD.ipynb) | statistics and previews of a colored stack, a logo in threshold mode, mixing colors |
 
 ```{toctree}
 :hidden:
@@ -29,6 +32,9 @@ installation
 
 examples/01-01_slices_turbulent_box
 examples/01-02_analyze_turbulent_box
+examples/02-00_streamlines_MHD
+examples/02-01_slices_MHD
+examples/02-02_analyze_MHD
 ```
 
 ```{toctree}

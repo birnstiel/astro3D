@@ -128,6 +128,25 @@ def test_replace_color(stack_imgs):
     assert [0, 128, 0] in stack.colors.tolist() and [0, 0, 0] not in stack.colors.tolist()
 
 
+def test_replace_color_mix(stack_imgs):
+    """replacing black by a 30/70 mix of red and blue changes exactly the black
+    voxels, into red and blue with about those fractions; other voxels stay"""
+    black = np.all(stack_imgs == [0, 0, 0], -1)
+    stack = image_stack.IStack(stack_imgs.copy())
+    stack.replace_color_mix(stack.color_index([0, 0, 0]), [[255, 0, 0], [0, 0, 255]], f=[0.3, 0.7])
+
+    np.testing.assert_array_equal(stack.imgs[~black], stack_imgs[~black])
+    new = stack.imgs[black]
+    red = np.all(new == [255, 0, 0], -1)
+    blue = np.all(new == [0, 0, 255], -1)
+    assert np.all(red | blue)
+    assert abs(red.mean() - 0.3) < 0.05, red.mean()
+    assert [0, 0, 0] not in stack.colors.tolist()
+
+    with pytest.raises(ValueError, match='sum to 1'):
+        stack.replace_color_mix(0, [[1, 2, 3], [4, 5, 6]], f=[0.5, 0.6])
+
+
 def test_color_index(stack_imgs):
     """`color_index` gives the position of every palette color, and raises a
     ValueError for a color that is not in the stack"""

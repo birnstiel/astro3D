@@ -515,8 +515,15 @@ def makeslice_from_colordensity(path, color_density, iz, fill=1.0, colors=None, 
 
 
 def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices',
-            norm=None, f=1.0, n_threads=None, vmin=None, vmax=None, iz=None, x=None, y=None, z=None):
+            norm=None, fill=1.0, n_threads=None, vmin=None, vmax=None, iz=None, x=None, y=None, z=None,
+            levels=None, sigmas=None, clip=None, colors=None, f=None, bg=255,
+            streamlines=None, radius=None):
     """produce the image stack for 3D printing the given dataset
+
+    Each slice is computed with `makeslice`: without `levels`, the
+    normalized density is dithered directly (black material on white). With
+    `levels`, `sigmas`, and `colors`, density contours are printed in colors,
+    and `streamlines` can be added as an extra material (see `makeslice`).
 
     Parameters
     ----------
@@ -538,8 +545,8 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices
         use the given norm,
         or a log norm if set to 'log' or None
         or linear norm if set to 'lin', by default None
-    f : float, optional
-        filling factor, default 1.0
+    fill : float | array, optional
+        filling factor (of each color), default 1.0
     n_threads : None or int, optional
         number of slices computed in parallel (threads), by default None
         which uses all CPU cores. Use 1 for serial processing.
@@ -549,6 +556,9 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices
         maximum value if norm is not given, by default None
     iz : None or int or int-array, optional
         if int/int array is given, only this/these slice index/indices are produced, by default None
+    levels, sigmas, clip, colors, f, bg, streamlines, radius : optional
+        passed to `makeslice`, see there. The coordinates of `streamlines`
+        are in the same units as `x`, `y`, `z`.
 
     Raises
     ------
@@ -654,7 +664,9 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices
     n_threads = max(1, min(n_threads or os.cpu_count() or 1, n))
 
     def work(i):
-        makeslice(i, z2, f_interp, coords, norm, path, fill=f)
+        makeslice(i, z2, f_interp, coords, norm, path, fill=fill,
+                  levels=levels, sigmas=sigmas, clip=clip, colors=colors, f=f, bg=bg,
+                  streamlines=streamlines, radius=radius)
 
     # Slices are computed in parallel threads. This works because the
     # expensive parts release the GIL: the fortran routines (`!f2py threadsafe`),

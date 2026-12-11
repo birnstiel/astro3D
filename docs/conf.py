@@ -23,6 +23,9 @@ ROOT = DOCS.parent
 NOTEBOOKS = [
     '01-01_slices_turbulent_box.ipynb',
     '01-02_analyze_turbulent_box.ipynb',
+    '02-00_streamlines_MHD.ipynb',
+    '02-01_slices_MHD.ipynb',
+    '02-02_analyze_MHD.ipynb',
 ]
 
 examples = DOCS / 'examples'

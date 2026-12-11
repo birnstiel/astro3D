@@ -100,6 +100,31 @@ def test_process_threads_match_serial(small_cube, tmp_path, numthreads):
         np.testing.assert_array_equal(ref[name], res[name])
 
 
+def test_process_colors_and_streamlines(small_cube, tmp_path, numthreads):
+    """`process` passes color levels and streamlines on to `makeslice`:
+    the slices contain the level colors and the streamline color, and
+    parallel threads give the same result as serial processing"""
+    norm = Normalize(vmin=0, vmax=small_cube.max())
+    red, blue, green = [255, 0, 0], [0, 0, 255], [0, 255, 0]
+    # a straight vertical line through the center of the cube. The test print
+    # has only 8 x 4 pixels per layer, so the radius needs to be large.
+    line = np.column_stack((np.full(20, 7.5), np.full(20, 7.5), np.linspace(-1, 16, 20)))
+    for n in [1, 4]:
+        image_stack.process(small_cube, output_dir=tmp_path / f't{n}', norm=norm, n_threads=n,
+                            levels=[0.3, 0.7], sigmas=[0.1, 0.1], fill=1.0,
+                            colors=[red, blue, green], streamlines=[line], radius=3.0, **SIZE)
+    ref = _read_slices(tmp_path / 't1')
+    res = _read_slices(tmp_path / 't4')
+    assert ref.keys() == res.keys() and len(ref) > 1
+    for name in ref:
+        np.testing.assert_array_equal(ref[name], res[name])
+
+    colors = {tuple(c) for img in ref.values() for c in img.reshape(-1, 3)}
+    assert colors == {(255, 255, 255), tuple(red), tuple(blue), tuple(green)}
+    # the streamline crosses every layer
+    assert all((img == green).all(-1).any() for img in ref.values())
+
+
 @pytest.mark.xfail(raises=AttributeError, strict=True,
                    reason='known bug: calls removed fmodule.point_cloud_colored')
 def test_point_cloud_alpha(rng):

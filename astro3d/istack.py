@@ -15,7 +15,7 @@ from PIL import Image
 
 from ._fortran import fmodule
 from .colors import (BaseBlack, BaseWhite, BaseCyan, BaseMagenta, BaseYellow,
-                     check_colors, color_replace, pack_colors)
+                     check_colors, pack_colors)
 from .logos import _convert_image, _get_text_image
 
 
@@ -294,31 +294,48 @@ class IStack(object):
     def replace_color_mix(self, i_col, repl_colors, f=[1]):
         """Replaces the color at index `i_col` with a *mix* of new colors.
 
-        This is slower than `replace_color`, but can randomly mix different colors
-        with mixing ratios defined in `f`.
+        Each voxel of that color randomly gets one of the new colors, with
+        probabilities `f`. The stack is changed in place, like `replace_color`.
 
         Parameters
         ----------
         i_col : int
-            index of the color to be replaces within self.colors
+            index of the color to be replaced within self.colors
         repl_colors : list of colors
             the colors that should replace the original color. the relative
             abundance of each is given by `f`.
         f : list of floats, optional
             the mixing ratios of the colors, should add to 1, by default [1]
         """
+        repl_colors = np.array(repl_colors, dtype=self.imgs.dtype, ndmin=2)
+        f = np.array(f, dtype=float, ndmin=1)
         if len(f) != len(repl_colors):
             raise ValueError(
                 'Each new color needs a relative abundance given in `f`.')
+        if np.any(f < 0) or abs(f.sum() - 1) > 1e-8:
+            raise ValueError('the f factors need to be >= 0 and sum to 1.')
 
-        for iz in range(self.nz):
-            self._imgs.flags.writeable = True
-            self.imgs[:, :, iz, :] = color_replace(
-                self.imgs[:, :, iz, :],
-                self.colors[i_col],
-                repl_colors,
-                f=f,
-                inplace=True)
+        old_code = pack_colors(self.colors[i_col])
+        cum_f = np.cumsum(f)
+        imgs = self.imgs
+
+        # slice by slice in parallel threads, as in `replace_color`. Each slice
+        # uses its own random generator: the global one (`np.random.rand`)
+        # is shared by all threads, which then wait for each other.
+        seeds = np.random.SeedSequence().spawn(self.nz)
+
+        def replace_in_slice(iz):
+            layer = imgs[:, :, iz]
+            mask = pack_colors(layer) == old_code
+            rand = np.random.default_rng(seeds[iz]).random(np.count_nonzero(mask))
+            choice = np.minimum(np.searchsorted(cum_f, rand, side='right'), len(f) - 1)
+            layer[mask] = repl_colors[choice]
+
+        self._imgs.flags.writeable = True
+        try:
+            with ThreadPoolExecutor() as pool:
+                list(pool.map(replace_in_slice, range(self.nz)))
+        finally:
             self._imgs.flags.writeable = False
         # reset as colors might have changed
         self.reset()

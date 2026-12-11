@@ -406,6 +406,7 @@ end subroutine interpolate
 ! =============================================================================
 
 subroutine mark_streamline(mask, x, y, z, r, nx, ny, line, np)
+!f2py threadsafe
 implicit none
 
 integer, intent(in) :: nx, ny, np
