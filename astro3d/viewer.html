@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #ddd; font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+  canvas { width: 100vw; height: 100vh; display: block; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  #panel { position: absolute; top: 10px; left: 10px; background: rgba(20, 20, 20, 0.85); padding: 6px 12px;
+           border-radius: 6px; max-width: 260px; }
+  #panel summary { font-weight: 600; cursor: pointer; }
+  #panel label { display: block; margin-top: 8px; }
+  #panel input[type=range] { width: 100%; }
+  #panel button { margin: 2px 2px 0 0; padding: 3px 8px; background: #333; color: #ddd; border: 1px solid #555; border-radius: 4px; cursor: pointer; }
+  #panel button:hover { background: #444; }
+  .small { color: #999; font-size: 11px; }
+  #msg { position: absolute; top: 50%; width: 100%; text-align: center; font-size: 16px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="msg">decoding the volume ...</div>
+<details id="panel" open>
+  <summary id="title"></summary>
+  <div>
+    <button data-view="front">front (xz)</button>
+    <button data-view="top">top (xy)</button>
+    <button data-view="right">right (yz)</button>
+  </div>
+  <label><input type="checkbox" id="ortho"> orthographic</label>
+  <label>opacity: one optical depth after <span id="ntau_v"></span> voxels
+    <input type="range" id="ntau" min="0" max="2.3" step="0.01" value="0.845"></label>
+  <label>quality (step length) <input type="range" id="quality" min="0.25" max="2" step="0.05" value="1"></label>
+  <label>background
+    <select id="bg"><option value="0,0,0">black</option><option value="255,255,255">white</option><option value="128,128,128">grey</option></select></label>
+  <p class="small">drag: rotate &middot; wheel: zoom &middot; shift+drag: pan &middot; double click: reset</p>
+  <p class="small" id="info"></p>
+</details>
+<script>
+'use strict';
+const META = __META__;
+const DATA = '__DATA__';
+
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: false });
+const msg = document.getElementById('msg');
+if (!gl) { msg.textContent = 'WebGL2 is not available in this browser.'; throw new Error('no webgl2'); }
+
+const VS = `#version 300 es
+in vec2 pos;
+void main() { gl_Position = vec4(pos, 0.0, 1.0); }`;
+
+const FS = `#version 300 es
+precision highp float;
+precision highp sampler3D;
+uniform sampler3D vol;
+uniform vec3 eye, fwd, rgt, upv, boxSize, bg;
+uniform vec2 res;
+uniform float tanHalfFov, orthoHalf, kappa, stepLen;
+uniform int ortho;
+out vec4 outColor;
+
+void main() {
+  vec2 p = (gl_FragCoord.xy / res) * 2.0 - 1.0;
+  p.x *= res.x / res.y;
+  vec3 ro, rd;
+  if (ortho == 1) {
+    ro = eye + (p.x * rgt + p.y * upv) * orthoHalf;
+    rd = fwd;
+  } else {
+    ro = eye;
+    rd = normalize(fwd + tanHalfFov * (p.x * rgt + p.y * upv));
+  }
+
+  // intersection with the box [-size/2, size/2]
+  vec3 bmin = -0.5 * boxSize, bmax = 0.5 * boxSize;
+  vec3 r = mix(rd, vec3(1e-8), vec3(lessThan(abs(rd), vec3(1e-8))));
+  vec3 t0 = (bmin - ro) / r, t1 = (bmax - ro) / r;
+  vec3 tlo = min(t0, t1), thi = max(t0, t1);
+  float tn = max(max(max(tlo.x, tlo.y), tlo.z), 0.0);
+  float tf = min(min(thi.x, thi.y), thi.z);
+
+  vec3 col = vec3(0.0);
+  float T = 1.0;
+  if (tf > tn) {
+    // random start offset against banding
+    float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    float t = tn + jitter * stepLen;
+    for (int i = 0; i < 8192; i++) {
+      if (t > tf) break;
+      vec4 s = texture(vol, (ro + t * rd - bmin) / boxSize);
+      // alpha stores sqrt(filling fraction)
+      float alpha = 1.0 - exp(-kappa * s.a * s.a * stepLen);
+      col += T * alpha * s.rgb;
+      T *= 1.0 - alpha;
+      if (T < 0.002) break;
+      t += stepLen;
+    }
+  }
+  outColor = vec4(col + T * bg, 1.0);
+}`;
+
+function shader(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS));
+gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+
+const quad = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const loc = gl.getAttribLocation(prog, 'pos');
+gl.enableVertexAttribArray(loc);
+gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+const U = {};
+for (const n of ['vol', 'eye', 'fwd', 'rgt', 'upv', 'boxSize', 'bg', 'res', 'tanHalfFov', 'orthoHalf', 'kappa', 'stepLen', 'ortho'])
+  U[n] = gl.getUniformLocation(prog, n);
+
+// ---- state ------------------------------------------------------------------
+const [nx, ny, nz] = META.shape;
+const size = META.size;                       // cm
+const maxSize = Math.max(...size);
+const cell = Math.min(size[0] / nx, size[1] / ny, size[2] / nz);
+const VIEWS = { front: [-90, 0], top: [-90, 89.9], right: [0, 0] };
+const state = { yaw: -60, pitch: 25, dist: 2.6 * maxSize, pan: [0, 0, 0], ortho: false,
+                ntau: 7, quality: 1, bg: META.bg.map(v => v / 255) };
+let dirty = false, interacting = false, idleTimer = null;
+
+document.getElementById('title').textContent = META.title;
+document.getElementById('bg').value = META.bg.join(',');
+// small views (e.g. in a notebook): start with the controls collapsed
+if (window.innerHeight < 600) document.getElementById('panel').open = false;
+
+function vec(a, b, f) { return a.map((v, i) => f(v, b[i])); }
+const add = (a, b) => vec(a, b, (x, y) => x + y);
+const scale = (a, s) => a.map(v => v * s);
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = a => scale(a, 1 / Math.hypot(...a));
+
+function camera() {
+  const y = state.yaw * Math.PI / 180, p = state.pitch * Math.PI / 180;
+  const dir = [Math.cos(p) * Math.cos(y), Math.cos(p) * Math.sin(y), Math.sin(p)];
+  const eye = add(state.pan, scale(dir, state.dist));
+  const fwd = scale(dir, -1);
+  const rgt = norm(cross(fwd, [0, 0, 1]));
+  const upv = cross(rgt, fwd);
+  return { eye, fwd, rgt, upv };
+}
+
+function draw() {
+  dirty = false;
+  const dpr = window.devicePixelRatio || 1;
+  const s = interacting ? 0.5 : 1;          // lower resolution while dragging
+  const w = Math.round(canvas.clientWidth * dpr * s), h = Math.round(canvas.clientHeight * dpr * s);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  const c = camera();
+  const fov = 30 * Math.PI / 180;
+  gl.uniform3fv(U.eye, c.eye); gl.uniform3fv(U.fwd, c.fwd); gl.uniform3fv(U.rgt, c.rgt); gl.uniform3fv(U.upv, c.upv);
+  gl.uniform3fv(U.boxSize, size);
+  gl.uniform3fv(U.bg, state.bg);
+  gl.uniform2f(U.res, w, h);
+  gl.uniform1f(U.tanHalfFov, Math.tan(fov / 2));
+  gl.uniform1f(U.orthoHalf, state.dist * Math.tan(fov / 2));
+  // absorption per cm of fully filled material: n_tau voxels are one optical depth
+  gl.uniform1f(U.kappa, 1 / (state.ntau * META.voxel));
+  gl.uniform1f(U.stepLen, 0.5 * cell * state.quality * (interacting ? 2 : 1));
+  gl.uniform1i(U.ortho, state.ortho ? 1 : 0);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  document.getElementById('info').textContent =
+    `volume ${nx} x ${ny} x ${nz} cells, ${size.map(v => v.toFixed(2)).join(' x ')} cm`;
+}
+function request() { if (!dirty) { dirty = true; requestAnimationFrame(draw); } }
+function interact() {
+  interacting = true;
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { interacting = false; request(); }, 200);
+  request();
+}
+
+// ---- controls ---------------------------------------------------------------
+let drag = null;
+canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, pan: e.shiftKey }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointerup', () => { drag = null; });
+canvas.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.pan) {
+    const c = camera(), f = state.dist * 0.0015;
+    state.pan = add(state.pan, add(scale(c.rgt, -dx * f), scale(c.upv, dy * f)));
+  } else {
+    state.yaw -= dx * 0.3;
+    state.pitch = Math.max(-89.9, Math.min(89.9, state.pitch + dy * 0.3));
+  }
+  interact();
+});
+canvas.addEventListener('wheel', e => { e.preventDefault(); state.dist *= Math.exp(e.deltaY * 0.001); interact(); }, { passive: false });
+canvas.addEventListener('dblclick', () => { Object.assign(state, { yaw: -60, pitch: 25, dist: 2.6 * maxSize, pan: [0, 0, 0] }); request(); });
+document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => {
+  [state.yaw, state.pitch] = VIEWS[b.dataset.view];
+  state.pan = [0, 0, 0];
+  request();
+}));
+document.getElementById('ortho').addEventListener('change', e => { state.ortho = e.target.checked; request(); });
+const ntau = document.getElementById('ntau');
+function setNtau() { state.ntau = Math.pow(10, +ntau.value); document.getElementById('ntau_v').textContent = state.ntau.toFixed(1); }
+ntau.addEventListener('input', () => { setNtau(); interact(); });
+setNtau();
+document.getElementById('quality').addEventListener('input', e => { state.quality = +e.target.value; request(); });
+document.getElementById('bg').addEventListener('change', e => { state.bg = e.target.value.split(',').map(v => v / 255); request(); });
+window.addEventListener('resize', request);
+
+// ---- data -------------------------------------------------------------------
+async function load() {
+  const bin = atob(DATA);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const raw = new Uint8Array(await new Response(stream).arrayBuffer());
+  if (raw.length !== nx * ny * nz * 4) throw new Error(`unexpected size ${raw.length}`);
+  const tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_3D, tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, nx, ny, nz, 0, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+  for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, p, gl.LINEAR);
+  for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, p, gl.CLAMP_TO_EDGE);
+  gl.uniform1i(U.vol, 0);
+  msg.remove();
+  request();
+}
+load().catch(e => { msg.textContent = 'error: ' + e.message; console.error(e); });
+</script>
+</body>
+</html>

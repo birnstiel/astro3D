@@ -11,6 +11,10 @@ py3.install_sources([
   'point_cloud.py',
   'istack.py',
   'datasets.py',
+  'viewer.py',
+  'viewer.html',  # template of the 3D viewer
+  'cli.py',
+  '__main__.py',
   ], subdir: py_subdir)
 
 # logo and example images used by the notebooks

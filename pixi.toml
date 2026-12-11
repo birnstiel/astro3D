@@ -52,7 +52,8 @@ furo = "*"
 
 [feature.docs.tasks]
 # executes the example notebooks (NB_EXECUTION_MODE=off to skip that)
-docs = "sphinx-build -b html docs docs/_build/html"
+# (the internal cache goes to docs/_build/doctrees, not into the published html)
+docs = "sphinx-build -b html -d docs/_build/doctrees docs docs/_build/html"
 
 [environments]
 docs = ["docs"]

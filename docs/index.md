@@ -24,6 +24,7 @@ you can download and run yourself (the data is downloaded automatically).
 :caption: Getting started
 
 installation
+cli
 ```
 
 ```{toctree}

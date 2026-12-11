@@ -20,5 +20,9 @@ markers = [
     'network: needs internet access to download data (deselect with -m "not network")',
 ]
 
+[project.scripts]
+# command line interface, see astro3d/cli.py
+astro3d = 'astro3d.cli:main'
+
 [project.urls]
 Repository = "https://github.com/birnstiel/astro3D"

@@ -262,6 +262,64 @@ class IStack(object):
                              f'the colors are {self.colors.tolist()}')
         return int(matches[0])
 
+    def color_table(self):
+        """A table of the palette: index, color, and fraction of all voxels.
+
+        Transparent colors (see `empty_indices`) are marked.
+        """
+        fractions = self.counts.sum((0, 1)) / (self.nx * self.ny * self.nz)
+        empty = self.empty_indices
+        lines = [f'{"index":>5}  {"color":<17} {"fraction":>8}']
+        for i, (color, fraction) in enumerate(zip(self.colors, fractions)):
+            rgb = ', '.join(f'{int(c):3d}' for c in color)
+            lines += [f'{i:5d}  [{rgb}] {100 * fraction:7.3g} %' + ('  (transparent)' if i in empty else '')]
+        return '\n'.join(lines)
+
+    def show_3d(self, fname=None, empty=None, cell=0.25, bg=(0, 0, 0), height=500):
+        """Interactive 3D view of the stack (rotate, zoom) in the browser.
+
+        The stack is averaged into cells of about `cell` mm and rendered in the
+        browser with WebGL2, see `astro3d.viewer`. In Jupyter, the view is shown
+        inline, call `.open()` on the result to open it in the web browser.
+
+        Parameters
+        ----------
+        fname : None | str | Path, optional
+            if given, the viewer is also saved as this HTML file
+        empty : None | list, optional
+            the transparent (clear) colors as palette indices or RGB colors,
+            by default the transparent colors of the stack (`empty_indices`)
+        cell : float, optional
+            approximate cell size in mm, by default 0.25. Smaller cells show
+            more detail, but make the page larger and slower.
+        bg : array, optional
+            initial background color (RGB), by default black
+        height : int, optional
+            height of the inline view in pixels, by default 500
+
+        Returns
+        -------
+        astro3d.viewer.Viewer3D
+            the viewer, use `.save(path)` or `.open()` on it
+        """
+        from .viewer import stack_volume, Viewer3D
+
+        if empty is None:
+            empty_colors = self._empty_colors
+            if len(empty_colors) == 0:
+                raise ValueError(
+                    'no transparent colors are set. Set `stack.empty_indices` or pass `empty` '
+                    '(palette indices or RGB colors). The colors are:\n' + self.color_table())
+        else:
+            empty_colors = np.array([self.colors[e] if np.ndim(e) == 0 else e for e in empty])
+
+        vol, size = stack_volume(self.imgs, [self.dx, self.dy, self.dz], empty_colors, cell=cell)
+        title = self.directory.name if self.directory is not None else 'astro3d stack'
+        viewer = Viewer3D(vol, size, [self.dx, self.dy, self.dz], title=title, bg=bg, height=height)
+        if fname is not None:
+            viewer.save(fname)
+        return viewer
+
     def replace_color(self, i_col, new_col):
         """Replaces the color of index `i_col` with the new color `new_col`.
 

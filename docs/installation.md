@@ -41,6 +41,13 @@ stack = image_stack.IStack(output)
 stack.three_views()
 ```
 
+Or from the command line, see [](cli.md):
+
+```bash
+astro3d process turbulentbox output/turbulent_box --height 5
+astro3d view output/turbulent_box --empty 255,255,255
+```
+
 ## Example data and output
 
 Example data sets are downloaded and cached on first use, see

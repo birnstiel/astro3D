@@ -1,6 +1,6 @@
 # API reference
 
-The modules of astro3d. Everything is also available from
+The modules of astro3d. Everything except the viewer is also available from
 `astro3d.image_stack` (e.g. `astro3d.image_stack.IStack`), which is how the
 examples import it.
 
@@ -12,6 +12,7 @@ examples import it.
 | [`astro3d.streamlines`](streamlines.md) | Integrating field lines. |
 | [`astro3d.geometry`](geometry.md) | Grids and print dimensions. |
 | [`astro3d.point_cloud`](point_cloud.md) | Image stacks from point clouds. |
+| [`astro3d.viewer`](viewer.md) | Interactive 3D view in the browser (`IStack.show_3d`). |
 | [`astro3d.datasets`](datasets.md) | Downloading the example data sets. |
 
 ## Package functions
@@ -30,5 +31,6 @@ colors
 streamlines
 geometry
 point_cloud
+viewer
 datasets
 ```

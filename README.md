@@ -51,6 +51,13 @@ stack = image_stack.IStack(output)
 stack.three_views()
 ```
 
+The same from the command line (`astro3d --help` lists all commands):
+
+```bash
+astro3d process turbulentbox output/turbulent_box --height 5
+astro3d view output/turbulent_box --empty 255,255,255   # interactive 3D view in the browser
+```
+
 ## Documentation
 
 The documentation is at **[birnstiel.github.io/astro3D](https://birnstiel.github.io/astro3D/)**.
