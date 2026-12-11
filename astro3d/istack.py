@@ -435,7 +435,7 @@ class IStack(object):
 
         print(f'There are {self.ncol} colors in this image:')
         for i, row in enumerate(self.colors):
-            print(f'- {list(row)}' + (i in empty_indices) * ' (transp.)')
+            print(f'- {row.tolist()}' + (i in empty_indices) * ' (transp.)')
 
         dim = self.dimension
 
@@ -483,19 +483,21 @@ class IStack(object):
         ax.set_xlabel('count')
         return f, ax
 
-    def _get_view(self, n_tauone=7, bg=(255, 255, 255), view='xy', backward=False):
-        """computes an approximate render view from bottom, assuming the optical depth is around `n_tauone` pixels.
+    def get_view(self, view='xy', bg=(255, 255, 255), n_tauone=7, backward=False):
+        """computes an approximate render view, assuming the optical depth is around `n_tauone` pixels.
+
+        `show_view` plots this image, use `get_view` to get the image itself.
 
         Parameters
         ----------
-        n_tauone : int, optional
-            after how many pixels the print becomes optically thick, by default 7
+        view : str
+            viewing direction: 'xy' (default), 'xz', 'yz'
 
         bg : array, optional
             background image color, default white, i.e. [255, 255, 255]
 
-        view : str
-            viewing direction: 'xy' (default), 'xz', 'yz'
+        n_tauone : int, optional
+            after how many pixels the print becomes optically thick, by default 7
 
         backward : bool
             view from opposite direction, default: looking in ascending direction
@@ -597,7 +599,7 @@ class IStack(object):
 
         bg = tuple((np.ones(3) * bg).astype(int))
 
-        image, extent, aspect = self._get_view(
+        image, extent, aspect = self.get_view(
             n_tauone=n_tauone, bg=bg, view=view, backward=backward)
 
         if ax is None:
@@ -619,7 +621,7 @@ class IStack(object):
 
         for ix, backward in enumerate([True, False]):
             for iy, view in enumerate(['xy', 'xz', 'yz']):
-                image, extent, aspect = self._get_view(
+                image, extent, aspect = self.get_view(
                     view=view, backward=backward)
                 ax[iy, ix].imshow(image.transpose(1, 0, 2).astype(
                     int), extent=extent, origin='lower')
@@ -655,7 +657,7 @@ class IStack(object):
 
         # special treatment to rotate right figure
         ax2 = plt.subplot(gs[0, 1])
-        image, extent, aspect = self._get_view(bg=bg, view='yz', backward=True)
+        image, extent, aspect = self.get_view(bg=bg, view='yz', backward=True)
         ax2.imshow(image[:, ::-1].astype(int),
                    extent=np.array(extent)[[3, 2, 0, 1]], origin='lower')
         ax2.set_aspect(1 / aspect)

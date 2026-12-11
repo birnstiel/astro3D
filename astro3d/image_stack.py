@@ -24,7 +24,7 @@ from .logos import (  # noqa: F401
     _get_text_image, _convert_image,
 )
 from .geometry import (  # noqa: F401
-    get_cartesian_ranges, get_width_depth_height,
+    get_cartesian_ranges, get_width_depth_height, printer_grid,
 )
 from .point_cloud import (  # noqa: F401
     image_stack_from_point_cloud,

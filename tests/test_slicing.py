@@ -31,6 +31,32 @@ def test_process_writes_slices(slices):
     assert len(files) == int(SIZE['dpi_z'] * SIZE['height'] / 2.54)
 
 
+def test_printer_grid():
+    """`printer_grid` keeps the aspect ratio and range of the data grid, gives
+    the requested height, has even x/y sizes, and matches the slices of `process`"""
+    x = np.linspace(0, 2, 30)
+    y = np.linspace(-1, 0, 20)
+    z = np.linspace(0, 1, 10)
+    x2, y2, z2 = image_stack.printer_grid(x, y, z, 2.0, dpi_x=600, dpi_y=300, dpi_z=940)
+
+    assert len(z2) == int(940 * 2.0 / 2.54)
+    assert len(x2) % 2 == 0 and len(y2) % 2 == 0
+    # printed size: width = 2 x height, depth = 1 x height
+    np.testing.assert_allclose(len(x2) * 2.54 / 600, 4.0, atol=2 * 2.54 / 600)
+    np.testing.assert_allclose(len(y2) * 2.54 / 300, 2.0, atol=2 * 2.54 / 300)
+    for a, a2 in [(x, x2), (y, y2), (z, z2)]:
+        assert (a2[0], a2[-1]) == (a[0], a[-1])
+
+
+def test_process_uses_printer_grid(slices, small_cube):
+    """the images written by `process` have the size of `printer_grid`"""
+    n = np.arange(small_cube.shape[0])
+    x2, y2, z2 = image_stack.printer_grid(n, n, n, **SIZE)
+    img = np.array(Image.open(sorted(slices.glob('slice_*.png'))[0]))
+    assert img.shape[:2] == (len(y2), len(x2))
+    assert len(list(slices.glob('slice_*.png'))) == len(z2)
+
+
 def test_image_stack_from_slices(slices):
     """the written slices read back as `IStack`: a 4D uint8 array with one
     layer per file and only a few colors (dithered black/white)"""
@@ -150,15 +176,15 @@ def test_empty_indices():
     imgs[:3] = [255, 0, 0]                 # red in half of the volume, in every layer
     stack = image_stack.IStack(imgs)
     assert stack.ncol == 2 and len(stack.empty_indices) == 0
-    opaque = stack._get_view(view='xy')[0]
+    opaque = stack.get_view(view='xy')[0]
 
     stack.empty_indices = -1               # last color
     assert list(stack.empty_indices) == [stack.ncol - 1]
-    assert not np.allclose(stack._get_view(view='xy')[0], opaque)
+    assert not np.allclose(stack.get_view(view='xy')[0], opaque)
 
     stack.empty_indices = []               # reset: nothing transparent
     assert len(stack.empty_indices) == 0
-    np.testing.assert_allclose(stack._get_view(view='xy')[0], opaque)
+    np.testing.assert_allclose(stack.get_view(view='xy')[0], opaque)
 
     with pytest.raises(ValueError):
         stack.empty_indices = [2]
@@ -187,8 +213,8 @@ def test_views_of_flipped_stack(saved_stack, view, backward):
     stack.empty_indices = [stack.color_index([255, 255, 255])]
     plain = image_stack.IStack(np.ascontiguousarray(imgs))
     plain.empty_indices = [plain.color_index([255, 255, 255])]
-    a, extent_a, _ = stack._get_view(view=view, backward=backward)
-    b, extent_b, _ = plain._get_view(view=view, backward=backward)
+    a, extent_a, _ = stack.get_view(view=view, backward=backward)
+    b, extent_b, _ = plain.get_view(view=view, backward=backward)
     np.testing.assert_array_equal(a, b)
     assert extent_a == extent_b
 
@@ -204,7 +230,7 @@ def test_view_does_not_copy_stack(rng, tmp_path):
     stack.colors
     tracemalloc.start()
     for view in ['xy', 'xz', 'yz']:
-        stack._get_view(view=view)
+        stack.get_view(view=view)
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert peak < 0.5 * stack.imgs.nbytes

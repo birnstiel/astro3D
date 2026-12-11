@@ -12,6 +12,7 @@ from matplotlib.colors import LogNorm, Normalize, to_rgb
 from tqdm.auto import tqdm
 
 from ._fortran import fmodule
+from .geometry import printer_grid
 
 
 def normalize(data, norm):
@@ -514,7 +515,7 @@ def makeslice_from_colordensity(path, color_density, iz, fill=1.0, colors=None, 
     return layer_dithered, im
 
 
-def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices',
+def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=940, output_dir='slices',
             norm=None, fill=1.0, n_threads=None, vmin=None, vmax=None, iz=None, x=None, y=None, z=None,
             levels=None, sigmas=None, clip=None, colors=None, f=None, bg=255,
             streamlines=None, radius=None):
@@ -536,7 +537,7 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices
     dpi_y : int, optional
         y resolution of the printer, by default 300
     dpi_z : int, optional
-        z resolution of the printer, by default 941
+        z resolution of the printer, by default 940 (27 micron layers)
     x, y, z : array
         input grids of the data-cube, by default the cell indices
     output_dir : str, optional
@@ -606,10 +607,6 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices
     y = np.arange(data.shape[1]) if y is None else np.asarray(y, dtype=float)
     z = np.arange(data.shape[2]) if z is None else np.asarray(z, dtype=float)
 
-    lx = x[-1] - x[0]
-    ly = y[-1] - y[0]
-    lz = z[-1] - z[0]
-
     # the fortran interpolation needs double precision in fortran order;
     # convert once here, otherwise f2py copies the full array for every slice
     data = np.asfortranarray(data, dtype=np.float64)
@@ -617,24 +614,14 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=941, output_dir='slices
     def f_interp(coords):
         return fmodule.interpolate(x, y, z, data, coords)
 
-    # calculate new grids
-
-    n_z = int(dpi_z * height / 2.54)
-    n_x = int(n_z * lx / lz / dpi_z * dpi_x)
-    n_y = int(n_z * ly / lz / dpi_z * dpi_y)
-
-    n_x += n_x % 2  # add 1 to make it even if it isn't
-    n_y += n_y % 2  # add 1 to make it even if it isn't
-
     # the printer grid spans the same range as the data grid
-    x2 = np.linspace(x[0], x[-1], n_x)
-    y2 = np.linspace(y[0], y[-1], n_y)
-    z2 = np.linspace(z[0], z[-1], n_z)
+    x2, y2, z2 = printer_grid(x, y, z, height, dpi_x=dpi_x, dpi_y=dpi_y, dpi_z=dpi_z)
     coords = (x2, y2, z2)
+    n_x, n_y, n_z = len(x2), len(y2), len(z2)
 
     print(
         f'original data: {data.shape[0]} x {data.shape[1]} x {data.shape[2]}')
-    print(f'interpoation to: {n_x} x {n_y} x {n_z}')
+    print(f'interpolation to: {n_x} x {n_y} x {n_z}')
     print(
         f'print size: {n_x * 2.54 / dpi_x:.2f} x {n_y * 2.54 / dpi_y:.2f} x {n_z * 2.54 / dpi_z:.2f} cm')
     print(f'saving into {output_dir}')
