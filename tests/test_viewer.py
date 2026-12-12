@@ -121,3 +121,36 @@ def test_cli_info(imgs, tmp_path, capsys):
     cli.main(['info', str(folder), '--empty', '255,255,255'])
     out = capsys.readouterr().out
     assert '24 x 12 x 36 voxels' in out and '(transparent)' in out
+
+
+def test_cli_process_color(small_cube, tmp_path):
+    """`--color-key` selects the field that sets the color: the slices contain
+    only the materials and the clear color (white)"""
+    np.savez(tmp_path / 'cube.npz', rho=small_cube, temp=small_cube**2)
+    cli.main(['process', str(tmp_path / 'cube.npz'), str(tmp_path / 'out'), '--key', 'rho',
+              '--color-key', 'temp', '--height', '0.03', '--norm', 'lin', '--vmin', '0',
+              '--vmax', str(small_cube.max())])
+    imgs = np.array([np.array(Image.open(f)) for f in sorted((tmp_path / 'out').glob('slice_*.png'))])
+    colors = {tuple(c) for c in imgs.reshape(-1, 3)}
+    allowed = {tuple(c) for c in image_stack.material_palette('CMY')} | {(255, 255, 255)}
+    assert colors <= allowed and len(colors) > 2
+
+
+def test_cli_process_particles(rng, tmp_path):
+    """particles in a .csv file (columns named in the first line) are deposited
+    onto a grid and sliced, colored by one of the columns"""
+    n = 300
+    table = np.column_stack([rng.uniform(-1, 1, (n, 3)), np.full(n, 0.2), rng.uniform(1, 3, n)])
+    np.savetxt(tmp_path / 'p.csv', table, delimiter=',', header='x,y,z,hsml,mach')
+    cli.main(['process', str(tmp_path / 'p.csv'), str(tmp_path / 'out'), '--color-key', 'mach',
+              '--grid-n', '32', '--height', '0.05'])
+    assert len(list((tmp_path / 'out').glob('slice_*.png'))) == int(940 * 0.05 / 2.54)
+    with pytest.raises(SystemExit, match='no column'):
+        cli.main(['process', str(tmp_path / 'p.csv'), str(tmp_path / 'out'), '--color-key', 'temp'])
+
+    # the same particles in an .npz file give the same slices
+    np.savez(tmp_path / 'p.npz', **{k: table[:, i] for i, k in enumerate(['x', 'y', 'z', 'hsml', 'mach'])})
+    cli.main(['process', str(tmp_path / 'p.npz'), str(tmp_path / 'out2'), '--color-key', 'mach',
+              '--grid-n', '32', '--height', '0.05'])
+    for f in sorted((tmp_path / 'out').glob('slice_*.png')):
+        np.testing.assert_array_equal(np.array(Image.open(f)), np.array(Image.open(tmp_path / 'out2' / f.name)))

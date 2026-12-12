@@ -3,6 +3,8 @@
 Examples::
 
     astro3d process turbulentbox slices --height 5 --vmin 1e-2
+    astro3d process shocks_mfm slices --color-key mach --grid-n 400 --vmin 3e3 --vmax 3e5 \\
+        --fill 0.4 --color-norm log --cmin 1.3 --cmax 10
     astro3d info slices
     astro3d view slices --empty 255,255,255
 
@@ -15,29 +17,87 @@ from pathlib import Path
 import numpy as np
 
 
-def _load_data(name, key=None):
-    """Load a 3D array from a .npy/.npz file, or an example data set by name."""
+def _find(name):
+    """the path of a file, or of an example data set by name"""
     from . import datasets
 
     path = Path(name)
-    if not path.is_file():
-        try:
-            path = datasets.fetch(name)
-        except ValueError:
-            raise SystemExit(f'error: {name!r} is neither a file nor an example data set '
-                             f'({", ".join(datasets.available())})')
+    if path.is_file():
+        return path
+    try:
+        return datasets.fetch(name)
+    except ValueError:
+        raise SystemExit(f'error: {name!r} is neither a file nor an example data set '
+                         f'({", ".join(datasets.available())})')
+
+
+def _load_npz(path, key, option='--key'):
+    with np.load(path) as f:
+        if key is None:
+            if len(f.files) != 1:
+                raise SystemExit(f'error: {path.name} contains {f.files}, select one with {option}')
+            key = f.files[0]
+        if key not in f.files:
+            raise SystemExit(f'error: {path.name} has no array {key!r}, only {f.files}')
+        return f[key]
+
+
+def _load_data(path, key=None, color_key=None):
+    """Load a 3D array (and a color field) from a .npy or .npz file.
+
+    Returns `data, color_data` (`color_data` is None without `color_key`).
+    """
     if path.suffix == '.npz':
-        with np.load(path) as f:
-            if key is None:
-                if len(f.files) != 1:
-                    raise SystemExit(f'error: {path.name} contains {f.files}, select one with --key')
-                key = f.files[0]
-            data = f[key]
+        data = _load_npz(path, key)
+        color = None if color_key is None else _load_npz(path, color_key, '--color-key')
     else:
-        data = np.load(path)
+        if color_key is not None:
+            raise SystemExit('error: --color-key needs an .npz file (or particles in a .csv file)')
+        data, color = np.load(path), None
     if data.ndim != 3:
         raise SystemExit(f'error: the data needs to be 3D, but has the shape {data.shape}')
-    return data
+    return data, color
+
+
+PARTICLE_KEYS = {'x', 'y', 'z', 'hsml'}
+
+
+def _is_particles(path):
+    """particles: a .csv file, or an .npz file with the 1D arrays x, y, z, hsml"""
+    if path.suffix == '.csv':
+        return True
+    if path.suffix == '.npz':
+        with np.load(path) as f:
+            return PARTICLE_KEYS <= set(f.files)
+    return False
+
+
+def _load_particles(path, color_key, n):
+    """Read particles and deposit them onto a grid.
+
+    An .npz file needs the arrays `x, y, z, hsml`; a .csv file names its
+    columns in the first line (which may start with #). Returns
+    `data, color_data, (x, y, z)`.
+    """
+    from .point_cloud import particles_to_grid
+
+    if path.suffix == '.npz':
+        with np.load(path) as f:
+            col = {k: f[k] for k in f.files}
+    else:
+        with open(path) as f:
+            names = [c.strip() for c in f.readline().lstrip('#').split(',')]
+        table = np.loadtxt(path, delimiter=',', skiprows=1, ndmin=2)
+        col = {name: table[:, i] for i, name in enumerate(names)}
+    missing = PARTICLE_KEYS - set(col)
+    if missing:
+        raise SystemExit(f'error: {path.name} needs x, y, z, hsml, missing are {missing}')
+    if color_key is not None and color_key not in col:
+        raise SystemExit(f'error: {path.name} has no column {color_key!r}, only {list(col)}')
+    fields = {} if color_key is None else {color_key: col[color_key]}
+    print(f'depositing {len(col["x"])} particles onto a grid of {n} points along the longest side')
+    grid, density, means = particles_to_grid(col['x'], col['y'], col['z'], col['hsml'], fields=fields, n=n)
+    return density, means.get(color_key), grid
 
 
 def _parse_color(text):
@@ -62,11 +122,25 @@ def cmd_process(args):
     from matplotlib.colors import LogNorm, Normalize
     from .slicing import process
 
-    data = _load_data(args.data, args.key)
-    norm = {'log': LogNorm, 'lin': Normalize}[args.norm](vmin=args.vmin, vmax=args.vmax, clip=True)
+    path = _find(args.data)
+    grid = (None, None, None)
+    if _is_particles(path):
+        data, color_data, grid = _load_particles(path, args.color_key, args.grid_n)
+    else:
+        data, color_data = _load_data(path, args.key, args.color_key)
+
+    norms = {'log': LogNorm, 'lin': Normalize}
+    norm = norms[args.norm](vmin=args.vmin, vmax=args.vmax, clip=True)
+    color = {}
+    if color_data is not None:
+        vmin = np.nanmin(color_data) if args.cmin is None else args.cmin
+        vmax = np.nanmax(color_data) if args.cmax is None else args.cmax
+        color = dict(color_data=color_data, color_norm=norms[args.color_norm](vmin, vmax, clip=True),
+                     cmap=args.cmap, materials=args.materials)
+    x, y, z = grid
     process(data, height=args.height, dpi_x=args.dpi_x, dpi_y=args.dpi_y, dpi_z=args.dpi_z,
             output_dir=args.output_dir, norm=norm, fill=args.fill, n_threads=args.threads,
-            iz=args.layers)
+            iz=args.layers, x=x, y=y, z=z, **color)
 
 
 def _read_stack(args):
@@ -126,9 +200,13 @@ def main(argv=None):
                        help='layers per inch, 940 = 27 micron layers (default: %(default)s)')
 
     p = sub.add_parser('process', help='slice a 3D data set into images for printing',
-                       description='Slice a 3D data set into dithered images (black material on white). '
-                       'For colors, contours, or field lines, use `astro3d.image_stack.process` in python.')
-    p.add_argument('data', help='.npy or .npz file, or the name of an example data set (e.g. turbulentbox)')
+                       description='Slice a 3D data set into dithered images: black material on white, or '
+                       'with --color-key, the density sets the amount of material and a second field its color. '
+                       'Particles (e.g. SPH: an .npz file with the arrays x, y, z, hsml, or a .csv file) are '
+                       'deposited onto a grid first. For contours or '
+                       'field lines, use `astro3d.image_stack.process` in python.')
+    p.add_argument('data', help='.npy, .npz (grid, or particles with x, y, z, hsml, ...), or .csv (particles) file, '
+                   'or the name of an example data set (e.g. turbulentbox)')
     p.add_argument('output_dir', help='folder for the images (old slices in there are deleted)')
     p.add_argument('--key', help='array to use from a .npz file')
     p.add_argument('--height', type=float, default=5, help='height of the print in cm (default: %(default)s)')
@@ -138,6 +216,18 @@ def main(argv=None):
     p.add_argument('--fill', type=float, default=1.0, help='filling factor (default: %(default)s)')
     p.add_argument('--threads', type=int, help='number of threads (default: all cores)')
     p.add_argument('--layers', type=_layers, help='only these layers, e.g. 0:100 or 500')
+    g = p.add_argument_group('color from a second field')
+    g.add_argument('--color-key', help='the array (.npz) or column (.csv) that sets the color')
+    g.add_argument('--color-norm', choices=['log', 'lin'], default='lin',
+                   help='normalization of the color field (default: %(default)s)')
+    g.add_argument('--cmin', type=float, help='lower limit of the color norm (default: minimum)')
+    g.add_argument('--cmax', type=float, help='upper limit of the color norm (default: maximum)')
+    g.add_argument('--cmap', default='printable',
+                   help='color map: printable (mixtures of the materials) or a matplotlib name (default: %(default)s)')
+    g.add_argument('--materials', default='CMY',
+                   help='print materials: C, M, Y, W (white), K (black) (default: %(default)s)')
+    g.add_argument('--grid-n', type=int, default=256,
+                   help='particles: grid points along the longest side (default: %(default)s)')
     printer_options(p)
     p.set_defaults(func=cmd_process)
 

@@ -28,6 +28,12 @@ pytest = ">=9.2"
 # uses this environment and the notebooks see astro3d
 jupyter = ">=1.1.1,<2"
 ipympl = ">=0.10.0,<0.11"
+# documentation. Not a separate environment: both would share the build
+# folder of the editable install (build/cp314) and break each other's
+# rebuilds of the Fortran extension
+sphinx = "*"
+myst-nb = "*"
+furo = "*"
 
 [pypi-dependencies]
 # the package itself, editable: python changes are live, the Fortran
@@ -43,17 +49,6 @@ test = "pytest"
 # start jupyter lab from this environment, so notebooks see astro3d
 lab = "jupyter lab"
 bench = "python benchmarks/bench_process.py"
-
-# documentation: a separate environment, so the default one stays lean
-[feature.docs.dependencies]
-sphinx = "*"
-myst-nb = "*"
-furo = "*"
-
-[feature.docs.tasks]
-# executes the example notebooks (NB_EXECUTION_MODE=off to skip that)
+# documentation: executes the example notebooks (NB_EXECUTION_MODE=off to skip that)
 # (the internal cache goes to docs/_build/doctrees, not into the published html)
 docs = "sphinx-build -b html -d docs/_build/doctrees docs docs/_build/html"
-
-[environments]
-docs = ["docs"]

@@ -18,7 +18,6 @@ jobs:
 
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
-          environments: docs
           cache: true
           locked: true
 
@@ -29,7 +28,7 @@ jobs:
           key: astro3d-data-${{ hashFiles('astro3d/datasets.py') }}
 
       - name: build docs
-        run: pixi run -e docs docs
+        run: pixi run docs
 
       - uses: actions/upload-pages-artifact@v5.0.0
         with:

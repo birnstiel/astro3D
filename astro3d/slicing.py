@@ -13,6 +13,7 @@ from tqdm.auto import tqdm
 
 from ._fortran import fmodule
 from .geometry import printer_grid
+from .colors import material_palette, printable_cmap, dither_to_materials, srgb_to_linear
 
 
 def normalize(data, norm):
@@ -346,14 +347,18 @@ def layers2image(layer_dithered, path, iz, colors=None, f=None, bg=255):
 def makeslice(iz, z2, f_interp, coords, norm, path,
               levels=None, sigmas=None, fill=1.0,
               colors=None, f=None, bg=255, clip=None,
-              streamlines=None, radius=None):
+              streamlines=None, radius=None,
+              f_color=None, color_norm=None, cmap='printable', materials='CMY'):
     """    Compute one slice of the data (index `iz` within grid `z2`) and store it as
     a file `slice_{iz:04d}.png` in the folder `path`.
 
     The color density is computed with `density2color`, then dithered and
     converted to an image with `layers2image`.
 
-    There are two methods:
+    If `f_color` is given, a second scalar field sets the color instead
+    (method C below).
+
+    There are three methods:
 
     A) a direct mapping of `normalized density -> color density`. No
        keywords need to be given to use this method.
@@ -369,6 +374,12 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
          density is exactly equal to an entry in `levels`, the cell is always
          filled if its value in `fill` is 1, and with about 50% probability if
          it is 0.5. This makes the colored regions less opaque.
+    C) density and color from two fields: the normalized density times `fill`
+       is the filling fraction (how much material), and the second field
+       (interpolated with `f_color`, normalized with `color_norm`) sets the
+       color through the color map `cmap`. The layer is then dithered to the
+       `materials` (see `colors.dither_to_materials`): each pixel is clear or
+       one material, and the colors in between are mixed by dithering.
 
     The normalized density is `norm(density)`, which should map the density
     to [0 ... 1]. To do the inverse, for example to compute which density
@@ -434,6 +445,20 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
         be given as additional entry in `colors`.
     radius : float, optional
         radius of the streamlines in data space, defaults to a few cells (2.5 * delta x)
+    f_color : callable, optional
+        method C: the interpolation function of the field that sets the color,
+        used like `f_interp`
+    color_norm : callable, optional
+        method C: normalization of the color field to 0 ... 1 (required)
+    cmap : str | matplotlib.colors.Colormap, optional
+        method C: the color map, by default `'printable'`: a perceptually
+        uniform map of mixtures of the `materials` (see `colors.printable_cmap`),
+        or any matplotlib color map (colors outside of the printable range are
+        approximated)
+    materials : str | list, optional
+        method C: the print materials, by default `'CMY'`, see
+        `colors.material_palette`. `bg` is the color of the clear material,
+        so it must not be one of them.
 
     Returns
     -------
@@ -442,6 +467,11 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
     im : numpy.ndarray
         the image of shape `(ny, nx, 3)`
     """
+    if f_color is not None:
+        if levels is not None or streamlines is not None:
+            raise ValueError('`levels` and `streamlines` cannot be combined with a color field (`f_color`)')
+        return _makeslice_color(iz, z2, f_interp, f_color, coords, norm, color_norm, path,
+                                fill=fill, cmap=cmap, materials=materials, bg=bg)
 
     color_density = density2color(
         iz, z2, f_interp, coords, norm, path,
@@ -457,6 +487,47 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
 
     im = layers2image(layer_dithered, path, iz, colors=colors, f=f, bg=bg)
 
+    return layer_dithered, im
+
+
+def _interpolate_layer(f_interp, coords, z2, iz):
+    """interpolate a field to the layer `iz`: an array of shape `(ny, nx)`"""
+    _x, _y, _ = coords
+    points = np.array(np.meshgrid(_x, _y, z2[iz])).squeeze().reshape(3, -1).T
+    return f_interp(points).reshape(len(_y), len(_x))
+
+
+def _makeslice_color(iz, z2, f_interp, f_color, coords, norm, color_norm, path,
+                     fill=1.0, cmap='printable', materials='CMY', bg=255):
+    """method C of `makeslice`: density -> filling fraction, second field -> color"""
+    if color_norm is None:
+        raise ValueError('a color field needs a norm (`color_norm`) that maps it to 0 ... 1')
+    if isinstance(cmap, str):
+        from matplotlib import colormaps
+        # 'printable' matches the materials, so that the map uses only printed colors
+        cmap = printable_cmap(materials) if cmap == 'printable' else colormaps[cmap]
+
+    palette = material_palette(materials)
+    clear = np.full(3, bg) if np.ndim(bg) == 0 else np.asarray(bg)[:3]
+    if np.any(np.all(palette == clear, axis=-1)):
+        raise ValueError(f'the background color {clear.tolist()} (= clear material) is also a material '
+                         'color, choose another `bg`')
+
+    filling = fill * normalize(_interpolate_layer(f_interp, coords, z2, iz), norm)
+    values = normalize(_interpolate_layer(f_color, coords, z2, iz), color_norm)
+
+    # the colors are mixed in linear light: instead of converting every pixel,
+    # the color map is converted once, and each pixel looks up its color
+    lut = srgb_to_linear(255 * cmap(np.linspace(0, 1, cmap.N))[:, :3])
+    rgb = lut[np.minimum((values * cmap.N).astype(np.intp), cmap.N - 1)]
+
+    # palette index of each pixel, len(palette) = clear
+    idx = dither_to_materials(rgb, filling, srgb_to_linear(palette), linear=False)
+    im = np.vstack((palette, clear)).astype(np.uint8)[idx]
+    layer_dithered = (idx[..., None] == np.arange(len(palette))).astype(int)
+
+    if path is not None:
+        imageio.imwrite(Path(path) / f'slice_{iz:04d}.png', im[::-1])
     return layer_dithered, im
 
 
@@ -518,13 +589,16 @@ def makeslice_from_colordensity(path, color_density, iz, fill=1.0, colors=None, 
 def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=940, output_dir='slices',
             norm=None, fill=1.0, n_threads=None, vmin=None, vmax=None, iz=None, x=None, y=None, z=None,
             levels=None, sigmas=None, clip=None, colors=None, f=None, bg=255,
-            streamlines=None, radius=None):
+            streamlines=None, radius=None,
+            color_data=None, color_norm=None, cmap='printable', materials='CMY'):
     """produce the image stack for 3D printing the given dataset
 
     Each slice is computed with `makeslice`: without `levels`, the
     normalized density is dithered directly (black material on white). With
     `levels`, `sigmas`, and `colors`, density contours are printed in colors,
     and `streamlines` can be added as an extra material (see `makeslice`).
+    With `color_data`, the density sets the amount of material and
+    `color_data` (on the same grid) its color, see `makeslice` method C.
 
     Parameters
     ----------
@@ -560,6 +634,13 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=940, output_dir='slices
     levels, sigmas, clip, colors, f, bg, streamlines, radius : optional
         passed to `makeslice`, see there. The coordinates of `streamlines`
         are in the same units as `x`, `y`, `z`.
+    color_data : numpy array, optional
+        a second 3D field on the same grid as `data` that sets the color
+    color_norm : norm, optional
+        normalization of `color_data` to 0 ... 1, by default linear from its
+        minimum to its maximum
+    cmap, materials : optional
+        color map and print materials for `color_data`, see `makeslice`
 
     Raises
     ------
@@ -614,6 +695,18 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=940, output_dir='slices
     def f_interp(coords):
         return fmodule.interpolate(x, y, z, data, coords)
 
+    f_color = None
+    if color_data is not None:
+        if np.shape(color_data) != data.shape:
+            raise ValueError(f'`color_data` needs the same shape as `data` {data.shape}')
+        color_data = np.asfortranarray(color_data, dtype=np.float64)
+        if color_norm is None:
+            color_norm = Normalize(np.nanmin(color_data), np.nanmax(color_data), clip=True)
+        print(f'color: {type(color_norm).__name__} from {color_norm.vmin:.3g} to {color_norm.vmax:.3g}')
+
+        def f_color(coords):
+            return fmodule.interpolate(x, y, z, color_data, coords)
+
     # the printer grid spans the same range as the data grid
     x2, y2, z2 = printer_grid(x, y, z, height, dpi_x=dpi_x, dpi_y=dpi_y, dpi_z=dpi_z)
     coords = (x2, y2, z2)
@@ -653,7 +746,8 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=940, output_dir='slices
     def work(i):
         makeslice(i, z2, f_interp, coords, norm, path, fill=fill,
                   levels=levels, sigmas=sigmas, clip=clip, colors=colors, f=f, bg=bg,
-                  streamlines=streamlines, radius=radius)
+                  streamlines=streamlines, radius=radius,
+                  f_color=f_color, color_norm=color_norm, cmap=cmap, materials=materials)
 
     # Slices are computed in parallel threads. This works because the
     # expensive parts release the GIL: the fortran routines (`!f2py threadsafe`),

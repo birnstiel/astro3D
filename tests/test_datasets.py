@@ -19,7 +19,7 @@ def test_available():
     ('turbulentbox', 'turbulentbox.npy'),
     ('turbulentbox.npy', 'turbulentbox.npy'),
     ('rho', 'rho.npz'),
-    ('shocks', 'shocks.csv'),
+    ('shocks_mfm', 'shocks_mfm.npz'),
 ])
 def test_resolve_name(name, fname):
     """data sets can be named with or without file extension"""
@@ -77,4 +77,21 @@ def test_set_data_dir(tmp_path, monkeypatch):
 def test_download(name):
     """every data set can be downloaded and passes the hash check
     (needs network access; skipped while the Zenodo DOI is a placeholder)"""
+    if name in datasets.PENDING:
+        pytest.skip(f'{name} is not on Zenodo yet')
     assert datasets.fetch(name).is_file()
+
+
+def test_pending_needs_local_file(tmp_path):
+    """a data set that is not on Zenodo yet gives a clear error if it is not
+    in the data folder, and is used if it is there"""
+    if not datasets.PENDING:
+        pytest.skip('all data sets are on Zenodo')
+    old = datasets._POOCH.path
+    try:
+        datasets.set_data_dir(tmp_path)
+        name = sorted(datasets.PENDING)[0]
+        with pytest.raises(FileNotFoundError, match='not available for download yet'):
+            datasets.fetch(name)
+    finally:
+        datasets._POOCH.path = old

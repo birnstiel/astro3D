@@ -16,6 +16,8 @@ dependencies = ['numpy', 'scipy', 'matplotlib', 'tqdm', 'Pillow', 'imageio', 'po
 
 [tool.pytest.ini_options]
 testpaths = ['tests']
+# downloads are tested separately (`pytest -m network`, see .github/workflows/data.yml)
+addopts = '-m "not network"'
 markers = [
     'network: needs internet access to download data (deselect with -m "not network")',
 ]

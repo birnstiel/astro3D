@@ -381,3 +381,207 @@ def dither_brighten(img, value, use_alpha=True, bg=None):
     img = np.where(alpha_mask[:, :, None], img, bg)
 
     return img
+
+
+# -----------------------------------------------------------------------------
+# colors from a scalar field: printable color maps and dithering to materials
+# -----------------------------------------------------------------------------
+
+# the print materials by letter, e.g. `material_palette('CMY')`
+MATERIALS = {'C': VeroC_sRGB, 'M': VeroM_sRGB, 'Y': VeroY_sRGB, 'W': VeroW_sRGB, 'K': VeroB_sRGB}
+
+
+def srgb_to_linear(color):
+    """sRGB colors (0 ... 255) to linear light (0 ... 1).
+
+    Voxels next to each other mix their (reflected) light linearly, so
+    mixtures of materials are computed in linear light.
+    """
+    c = np.asarray(color, dtype=float) / 255
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055)**2.4)
+
+
+def linear_to_srgb(color):
+    """linear light (0 ... 1) to sRGB colors (0 ... 255), inverse of `srgb_to_linear`."""
+    c = np.clip(np.asarray(color, dtype=float), 0, 1)
+    return 255 * np.where(c <= 0.0031308, 12.92 * c, 1.055 * c**(1 / 2.4) - 0.055)
+
+
+def material_palette(materials='CMY'):
+    """The RGB colors of the print materials.
+
+    Parameters
+    ----------
+    materials : str | list
+        materials by letter (C = VeroCyan, M = VeroMagenta, Y = VeroYellow,
+        W = VeroWhite, K = VeroBlack), e.g. `'CMY'`, or a list of RGB colors
+
+    Returns
+    -------
+    numpy.ndarray
+        the colors, shape `(n, 3)`
+    """
+    if isinstance(materials, str):
+        unknown = set(materials) - set(MATERIALS)
+        if unknown:
+            raise ValueError(f'unknown materials {unknown}, use letters of {"".join(MATERIALS)}')
+        return np.array([MATERIALS[m] for m in materials])
+    return np.array(materials, ndmin=2)
+
+
+def mix_materials(mixture):
+    """The color of a mixture of materials, e.g. `{'C': 0.6, 'M': 0.4}`.
+
+    The fractions are normalized; the colors are mixed in linear light, as
+    dithering mixes them. A single letter (`'C'`) or an RGB color is returned
+    as it is.
+
+    Returns
+    -------
+    numpy.ndarray
+        sRGB color (0 ... 255, float)
+    """
+    if isinstance(mixture, str):
+        mixture = {mixture: 1.0}
+    if not isinstance(mixture, dict):
+        return np.asarray(mixture, dtype=float)[:3]
+    total = sum(mixture.values())
+    lin = sum(f / total * srgb_to_linear(material_palette(m)[0]) for m, f in mixture.items())
+    return linear_to_srgb(lin)
+
+
+def linear_to_lab(lin):
+    """linear light (0 ... 1) to CIELAB (D65): L* is the perceived lightness (0 ... 100)."""
+    m = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
+    xyz = np.asarray(lin, dtype=float) @ m.T / m.sum(1)
+    f = np.where(xyz > (6 / 29)**3, np.cbrt(xyz), xyz / (3 * (6 / 29)**2) + 4 / 29)
+    return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])], -1)
+
+
+# The default stops of `printable_cmap` for each set of materials. Cyan and
+# magenta are about equally dark (L* ~ 37), yellow is much lighter (L* ~ 75):
+# with CMY, the map goes from blue over violet to magenta (changing the hue at
+# about constant lightness) and then gets lighter over orange to yellow, like
+# `plasma` within the printable colors. Black extends it to darker, white to
+# lighter colors.
+PRINTABLE_STOPS = {
+    'CMY': ['C', {'C': 1, 'M': 1}, 'M', {'M': 1, 'Y': 1}, 'Y'],
+    'CMYW': ['C', {'C': 1, 'M': 1}, 'M', {'M': 1, 'Y': 1}, 'Y', {'Y': 1, 'W': 1}],
+    'CMYK': [{'C': 1, 'K': 1}, 'C', {'C': 1, 'M': 1}, 'M', {'M': 1, 'Y': 1}, 'Y'],
+    'CMYKW': [{'C': 1, 'K': 1}, 'C', {'C': 1, 'M': 1}, 'M', {'M': 1, 'Y': 1}, 'Y', {'Y': 1, 'W': 1}],
+}
+
+
+def _stop_materials(stop):
+    """the material letters used by a stop (None for an RGB color)"""
+    if isinstance(stop, str):
+        return set(stop)
+    if isinstance(stop, dict):
+        return set(stop)
+    return None
+
+
+def printable_cmap(materials='CMY', stops=None, uniform=True, name=None, n=256):
+    """A color map made of mixtures of the print materials.
+
+    Every color of this map can be printed by dithering the materials, so no
+    colors are lost because they are outside of the printable range (e.g. the
+    dark blue of `plasma` or `viridis`). The colors between the stops are
+    mixtures in linear light, as the dithering produces them.
+
+    Parameters
+    ----------
+    materials : str, optional
+        the print materials, by default `'CMY'`. The default stops for
+        `'CMY'`, `'CMYW'`, `'CMYK'`, `'CMYKW'` (in any order) are in
+        `PRINTABLE_STOPS`.
+    stops : list, optional
+        the colors along the map, each a material letter (`'M'`), a mixture
+        (`{'C': 0.6, 'M': 0.4}`), or an RGB color. Overrides the default stops.
+    uniform : bool, optional
+        if True (default), the colors are spaced such that equal steps in the
+        data give equal perceived color differences (in CIELAB), otherwise the
+        stops are equally spaced.
+    name : str, optional
+        name of the color map, by default `printable` or `printable_<materials>`
+    n : int, optional
+        number of colors
+
+    Returns
+    -------
+    matplotlib.colors.ListedColormap
+    """
+    from matplotlib.colors import ListedColormap
+
+    key = ''.join(sorted(materials, key='CMYKW'.index)) if isinstance(materials, str) else None
+    if stops is None:
+        if key not in PRINTABLE_STOPS:
+            raise ValueError(f'no default color map for the materials {materials!r}, give `stops`')
+        stops = PRINTABLE_STOPS[key]
+    elif isinstance(materials, str):
+        for stop in stops:
+            used = _stop_materials(stop)
+            if used is not None and not used <= set(materials):
+                raise ValueError(f'the stop {stop} uses materials that are not in {materials!r}')
+    if name is None:
+        name = 'printable' if key == 'CMY' else f'printable_{key or "custom"}'
+
+    lin = np.array([srgb_to_linear(mix_materials(s)) for s in stops])
+    # a fine piecewise linear path (in linear light) through the stops
+    m = 1024 * (len(stops) - 1) + 1
+    s = np.linspace(0, len(stops) - 1, m)
+    path = np.stack([np.interp(s, np.arange(len(stops)), lin[:, i]) for i in range(3)], -1)
+    if uniform:
+        # position along the map = perceived color difference (CIELAB distance)
+        lab = linear_to_lab(path)
+        dist = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(lab, axis=0), axis=-1))))
+        pos = dist / dist[-1]
+    else:
+        pos = s / s[-1]
+    t = np.linspace(0, 1, n)
+    colors = np.stack([np.interp(t, pos, path[:, i]) for i in range(3)], -1)
+    return ListedColormap(linear_to_srgb(colors) / 255, name=name)
+
+
+def _register_cmaps():
+    """make the printable color maps available by name in matplotlib"""
+    from matplotlib import colormaps
+    for key in PRINTABLE_STOPS:
+        cmap = printable_cmap(key)
+        if cmap.name not in colormaps:
+            colormaps.register(cmap)
+            colormaps.register(cmap.reversed())
+
+
+_register_cmaps()
+
+
+def dither_to_materials(rgb, fill, palette, linear=True):
+    """Dither a layer with target colors and filling fractions to the materials.
+
+    Each pixel is either material or clear (from `fill`, with error
+    diffusion), and material pixels get the palette color that is closest
+    to the target color, the color error is passed on to the neighbors
+    (see `fmodule.dither_rgba`).
+
+    Parameters
+    ----------
+    rgb : array
+        target colors (sRGB, 0 ... 255) of shape `(nx, ny, 3)`
+    fill : array
+        filling fraction (0 ... 1) of shape `(nx, ny)`
+    palette : array
+        the material colors (sRGB), shape `(n, 3)`
+    linear : bool, optional
+        mix the colors in linear light (default), else in sRGB
+
+    Returns
+    -------
+    numpy.ndarray
+        integer array of shape `(nx, ny)`: the palette index of each pixel,
+        `len(palette)` for clear pixels
+    """
+    palette = np.array(palette, dtype=float, ndmin=2)
+    if linear:
+        rgb, palette = srgb_to_linear(rgb), srgb_to_linear(palette)
+    return fmodule.dither_rgba(np.asfortranarray(np.moveaxis(rgb, -1, 0)), np.asfortranarray(fill), palette.T)

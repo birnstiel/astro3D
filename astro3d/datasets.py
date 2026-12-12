@@ -24,7 +24,7 @@ import pooch
 __all__ = ['fetch', 'available', 'data_dir', 'set_data_dir']
 
 # Zenodo record holding the files.
-BASE_URL = 'doi:10.5281/zenodo.24987068/'
+BASE_URL = 'doi:10.5281/zenodo.25107419/'
 
 
 # file name -> hash. If a file changes, upload it as a new Zenodo version
@@ -40,9 +40,14 @@ REGISTRY = {
     'magx.npz': 'sha256:47712626d9d884e3bbb642310fa16d7a84ea41db6577bf0adbe370d2f59a3e43',
     'magy.npz': 'sha256:295163ac7918423bd2bf1ce1e1acf2eb8763d2ddc14ec9ef82602d67b257391a',
     'magz.npz': 'sha256:f9dce9c23c09206e4e0184bbc488a74d064eaf513929599a84b9397eba424b06',
-    # point cloud of shock surfaces, columns: x,y,z,hsml,mach,r,g,b
-    'shocks.csv': 'sha256:f9699e27298bd9064b9184dc7f158ec83b7232f02d3c0819d4b54d6f0a26a57a',
+    # SPH (MFM) particles at shocks (Böss et al. 2026), box [-2.5, 2.5]^3,
+    # float32 arrays x, y, z, hsml, mach
+    'shocks_mfm.npz': 'sha256:0c4a840c70b794431748035f0cc594dd8b5d9c740d607c0770f26efd4e8c44aa',
 }
+
+# files that are not on Zenodo yet: they are found if they are in the data
+# folder (see `set_data_dir`), but cannot be downloaded
+PENDING = set()
 
 _POOCH = pooch.create(
     path=pooch.os_cache('astro3d'),
@@ -97,4 +102,9 @@ def fetch(name):
     pathlib.Path
         path to the local (verified) file
     """
-    return Path(_POOCH.fetch(_resolve(name), progressbar=True))
+    fname = _resolve(name)
+    if fname in PENDING and not (data_dir() / fname).is_file():
+        raise FileNotFoundError(
+            f'{fname} is not available for download yet. Put the file into the data folder '
+            f'{data_dir()} (or select another folder with `astro3d.datasets.set_data_dir`)')
+    return Path(_POOCH.fetch(fname, progressbar=True))

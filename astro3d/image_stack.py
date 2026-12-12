@@ -11,7 +11,9 @@ from .colors import (  # noqa: F401
     VeroY_sRGB, C_sRGB, M_sRGB, Y_sRGB, W_sRGB, B_sRGB, BaseCyan, BaseMagenta,
     BaseYellow, BaseBlack, BaseWhite, base_palette, vero_palette, cmyk_palette,
     pack_colors, unpack_colors, check_colors, color_replace, _dither_rgba,
-    dither_palette, dither_brighten,
+    dither_palette, dither_brighten, MATERIALS, srgb_to_linear, linear_to_srgb,
+    material_palette, mix_materials, printable_cmap, dither_to_materials, PRINTABLE_STOPS,
+    linear_to_lab,
 )
 from .slicing import (  # noqa: F401
     normalize, density2color, approx_view, add_streamlines, layers2image, makeslice,
@@ -27,7 +29,7 @@ from .geometry import (  # noqa: F401
     get_cartesian_ranges, get_width_depth_height, printer_grid,
 )
 from .point_cloud import (  # noqa: F401
-    image_stack_from_point_cloud,
+    particles_to_grid,
 )
 from .istack import (  # noqa: F401
     read_images, IStack,

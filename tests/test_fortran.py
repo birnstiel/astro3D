@@ -35,6 +35,19 @@ def test_interpolate_out_of_bounds():
         res, [1.0, fmodule.fill_value, fmodule.fill_value])
 
 
+def test_interpolate_boundaries():
+    """points exactly on the grid boundaries (lower and upper end, in every
+    direction) are inside: they get the boundary values (the upper end used
+    to return `fill_value`, which left the last column, row, and layer of
+    every print empty)"""
+    x = np.linspace(0, 1, 4)
+    X, Y, Z = np.meshgrid(x, x, x, indexing='ij')
+    vals = X + 2 * Y + 4 * Z
+    pts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1], [1, 0.5, 1]], dtype=float)
+    res = fmodule.interpolate(x, x, x, vals, pts)
+    np.testing.assert_allclose(res, pts @ [1, 2, 4])
+
+
 def test_interpolate_default_threads():
     """must not crash without manually setting threads (bug in the v2 rewrite)"""
     x = np.linspace(0, 1, 4)
@@ -179,26 +192,3 @@ def test_point_cloud_symmetric_cutoff():
     g = np.linspace(-1, 1, 21)
     image = fmodule.point_cloud(g, g, g, [0.0], [0.0], [0.0], [0.1], 3)[..., 0]
     np.testing.assert_allclose(image, image[::-1, :, :])
-
-
-@pytest.mark.parametrize('nthreads', [2, 8])
-def test_point_cloud_colored_slice_threads(rng, nthreads, numthreads):
-    """result must not depend on the number of threads (race condition fixed)"""
-    n = 5000
-    xi, yi, zi = rng.uniform(0, 1, (3, n))
-    sigma = np.full(n, 0.03)
-    weights = rng.uniform(0, 1, (n, 4))
-    g = np.linspace(0, 1, 48)
-
-    fmodule.numthreads = 1
-    slice1, alpha1, mean1 = fmodule.point_cloud_colored_slice(
-        g, g, 0.5, xi, yi, zi, sigma, 5, weights=weights, ncol=3)
-    fmodule.numthreads = nthreads
-    slice2, alpha2, mean2 = fmodule.point_cloud_colored_slice(
-        g, g, 0.5, xi, yi, zi, sigma, 5, weights=weights, ncol=3)
-
-    # floats: only round-off from a different summation order
-    np.testing.assert_allclose(alpha1, alpha2, rtol=1e-10)
-    np.testing.assert_allclose(mean1, mean2, rtol=1e-10)
-    # colors are truncated to integers 0...255, so round-off can flip by 1
-    assert np.abs(slice1.astype(int) - slice2).max() <= 1

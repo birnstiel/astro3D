@@ -71,6 +71,8 @@ for every build (`pixi run docs` builds it locally):
 | `02-00_streamlines_MHD` | computing magnetic field lines (optional) |
 | `02-01_slices_MHD` | multi-color contours and magnetic field lines |
 | `02-02_analyze_MHD` | inspecting the MHD image stack |
+| `03-01_slices_SPH` | particles: density sets the amount of material, the Mach number the color |
+| `03-02_analyze_SPH` | previews of the colored particle stack |
 
 ## Data
 

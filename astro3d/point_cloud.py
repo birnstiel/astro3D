@@ -1,73 +1,74 @@
-"""Image stacks from point clouds (SPH-like Gaussian splatting)."""
+"""Particles (e.g. SPH) to a regular grid, which can then be sliced like grid data."""
 
 import numpy as np
 
 from ._fortran import fmodule
 
+__all__ = ['particles_to_grid']
 
-def image_stack_from_point_cloud(xi, yi, zi, sigmas=None, n_sigma=5, weights=None, xg=None, yg=None, zg=None, n=None, alpha_method=False):
-    """Create an image stack from a list of points
+
+def particles_to_grid(x, y, z, h, fields=None, n=256, bounds=None, sigma_factor=0.5, n_sigma=3):
+    """Deposit particles onto a regular grid: density and density-weighted fields.
+
+    Each particle is spread out as a 3D Gaussian with width
+    `sigma = sigma_factor * h` (at least one grid cell), normalized to 1.
+    The density is the sum of all Gaussians (i.e. the number density of the
+    particles; multiply a field by the particle masses to get a mass
+    density). For each of the `fields` (e.g. a Mach number), the
+    density-weighted mean is computed, which can be used to color the
+    print (see `process(color_data=...)`).
 
     Parameters
     ----------
-    xi : array
-        1D array of x positions of the points
-    yi : array
-        1D array of y positions of the points
-    zi : array
-        1D array of z positions of the points
-    sigmas : array, optional
-        1D array of the extends of the gaussian density of each point, by default 1.0
-    n_sigma : int, optional
-        after how many sigmas to clip the contribution of the point, by default 5
-    weights : array, optional
-        how to weight each points density. Can be 2D in which case each weight might be one color channel, by default 1.0
-    xg : array, optional
-        x-grid of the image, will use uniform of length `n` by default
-    yg : array, optional
-        y-grid of the image, will use uniform of length `n` by default
-    zg : array, optional
-        z-grid of the image, will use uniform of lenght `n` by default
+    x, y, z : array
+        positions of the particles
+    h : array
+        smoothing lengths of the particles
+    fields : dict, optional
+        `{name: values}` of fields to average, each with one value per particle
     n : int, optional
-        if `xy, yg, zg` are not given, linear grids of shape `n` will be created, by default 500
-    alpha_method : bool, optional
-        if true, then all but the last weights will be normalized to a color while the last one will be treated as alpha value
-        default is False
+        number of grid points along the longest side of `bounds`, by default
+        256. The grid spacing is the same in all directions.
+    bounds : list, optional
+        `[(x0, x1), (y0, y1), (z0, z1)]`, by default the range of the particles
+    sigma_factor : float, optional
+        Gaussian width in units of `h`, by default 0.5
+    n_sigma : int, optional
+        the Gaussians are cut off after `n_sigma` widths, by default 3
 
     Returns
     -------
-    np.ndarray
-        The resulting image stack of shape `(len(xg), len(yg), len(zg), weights.shape[1])`.
-
-    if alpha_method is True, the image is of shape `(len(xg), len(yg), len(zg), weights.shape[1] - 1)`
-    and a second alpha array is returned of shape `(len(xg), len(yg), len(zg)`
+    grid : tuple
+        the grid `(xg, yg, zg)`
+    density : numpy.ndarray
+        the density on the grid, shape `(len(xg), len(yg), len(zg))`, float32
+    means : dict
+        `{name: mean}` the density-weighted mean of each field on the grid.
+        Empty cells get the mean over all particles (density-weighted), so
+        that interpolating near the edges does not drift.
     """
-    if (n is None) and ((xg is None) or (yg is None) or (zg is None)):
-        raise ValueError(
-            'if grids `xg, yg, zg` are not given, need to specify `n`!')
+    pos = [np.asarray(a, dtype=float) for a in (x, y, z)]
+    h = np.asarray(h, dtype=float)
+    fields = {} if fields is None else {k: np.asarray(v, dtype=float) for k, v in fields.items()}
+    if bounds is None:
+        bounds = [(a.min(), a.max()) for a in pos]
 
-    n = n or 500
-    if xg is None:
-        xg = np.linspace(xi.min(), xi.max(), n)
-    if yg is None:
-        yg = np.linspace(yi.min(), yi.max(), n)
-    if zg is None:
-        zg = np.linspace(zi.min(), zi.max(), n)
+    dx = max(b1 - b0 for b0, b1 in bounds) / (n - 1)
+    grid = tuple(np.linspace(b0, b1, int(round((b1 - b0) / dx)) + 1) for b0, b1 in bounds)
 
-    if weights is None:
-        weights = np.ones([len(xi), 1])
+    sigma = np.maximum(sigma_factor * h, dx)
+    # fmodule.point_cloud normalizes each Gaussian with 1 / (sqrt(2 pi) sigma),
+    # times 1 / (2 pi sigma^2) gives the 3D normalization
+    w = 1 / (2 * np.pi * sigma**2)
+    weights = np.column_stack([w] + [w * v for v in fields.values()])
 
-    if sigmas is None:
-        sigmas = np.ones([len(xi), 1])
+    image = fmodule.point_cloud(*grid, *pos, sigma, n_sigma, weights=weights, ncol=weights.shape[1])
+    density = image[..., 0]
 
-    nweights = weights.shape[1]
-    if nweights == 1:
-        ncol = 1
-    else:
-        ncol = nweights - 1
-    if alpha_method:
-        fmodule.point_cloud_colored(
-            xg, yg, zg, xi, yi, zi, sigmas, n_sigma, weights=weights, nweights=nweights, ncol=ncol)
-        return fmodule.module_image, fmodule.module_alpha
-    else:
-        return fmodule.point_cloud(xg, yg, zg, xi, yi, zi, sigmas, n_sigma, weights=weights, nweights=nweights, ncol=ncol)
+    means = {}
+    filled = density > 0
+    for i, (name, values) in enumerate(fields.items()):
+        mean = np.full(density.shape, np.average(values, weights=w), dtype=np.float32)
+        mean[filled] = image[..., i + 1][filled] / density[filled]
+        means[name] = mean
+    return grid, density.astype(np.float32), means

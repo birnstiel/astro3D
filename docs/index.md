@@ -18,6 +18,8 @@ you can download and run yourself (the data is downloaded automatically).
 | [Magnetic field lines](examples/02-00_streamlines_MHD.ipynb) | computing field lines of an MHD simulation (optional, the result is also available for download) |
 | [Slicing an MHD simulation](examples/02-01_slices_MHD.ipynb) | density contours in several colors and magnetic field lines |
 | [Analyzing the MHD image stack](examples/02-02_analyze_MHD.ipynb) | statistics and previews of a colored stack, a logo in threshold mode, mixing colors |
+| [Slicing particles in color](examples/03-01_slices_SPH.ipynb) | SPH particles: the density sets the amount of material, the Mach number the color; color maps of the printable colors |
+| [Analyzing the particle stack](examples/03-02_analyze_SPH.ipynb) | previews and 3D view of the colored stack |
 
 ```{toctree}
 :hidden:
@@ -36,6 +38,8 @@ examples/01-02_analyze_turbulent_box
 examples/02-00_streamlines_MHD
 examples/02-01_slices_MHD
 examples/02-02_analyze_MHD
+examples/03-01_slices_SPH
+examples/03-02_analyze_SPH
 ```
 
 ```{toctree}

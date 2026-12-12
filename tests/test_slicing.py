@@ -1,9 +1,4 @@
-"""End-to-end tests: data cube -> PNG slices -> image stack.
-
-Tests marked `xfail(strict=True)` document known bugs. Once a bug is fixed,
-the test unexpectedly passes, pytest reports a failure, and the marker
-should be removed.
-"""
+"""End-to-end tests: data cube -> PNG slices -> image stack."""
 import numpy as np
 import pytest
 from matplotlib.colors import Normalize
@@ -149,25 +144,6 @@ def test_process_colors_and_streamlines(small_cube, tmp_path, numthreads):
     assert colors == {(255, 255, 255), tuple(red), tuple(blue), tuple(green)}
     # the streamline crosses every layer
     assert all((img == green).all(-1).any() for img in ref.values())
-
-
-@pytest.mark.xfail(raises=AttributeError, strict=True,
-                   reason='known bug: calls removed fmodule.point_cloud_colored')
-def test_point_cloud_alpha(rng):
-    """known bug (xfail): `image_stack_from_point_cloud(alpha_method=True)`
-    calls the removed `fmodule.point_cloud_colored`"""
-    xi, yi, zi = rng.uniform(0, 1, (3, 50))
-    image_stack.image_stack_from_point_cloud(
-        xi, yi, zi, n=8, weights=rng.uniform(0, 1, (50, 4)), alpha_method=True)
-
-
-@pytest.mark.xfail(raises=TypeError, strict=True,
-                   reason='known bug: passes unknown `nweights` to fmodule.point_cloud')
-def test_point_cloud(rng):
-    """known bug (xfail): `image_stack_from_point_cloud` passes the unknown
-    keyword `nweights` to `fmodule.point_cloud`"""
-    xi, yi, zi = rng.uniform(0, 1, (3, 50))
-    image_stack.image_stack_from_point_cloud(xi, yi, zi, n=8)
 
 
 def test_empty_indices():

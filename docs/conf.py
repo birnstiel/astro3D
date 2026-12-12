@@ -26,6 +26,8 @@ NOTEBOOKS = [
     '02-00_streamlines_MHD.ipynb',
     '02-01_slices_MHD.ipynb',
     '02-02_analyze_MHD.ipynb',
+    '03-01_slices_SPH.ipynb',
+    '03-02_analyze_SPH.ipynb',
 ]
 
 examples = DOCS / 'examples'

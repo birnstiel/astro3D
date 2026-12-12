@@ -23,3 +23,7 @@ docs/examples/
 # pixi: keep only the project config (environments are detached)
 .pixi/*
 !.pixi/config.toml
+
+# macOS folder metadata, local Claude Code settings
+.DS_Store
+.claude/

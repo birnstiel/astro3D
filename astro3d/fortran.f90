@@ -371,11 +371,13 @@ do ip = 1, np
     call hunt(y, ny, points(ip, 2), iy)
     call hunt(z, nz, points(ip, 3), iz)
 
-    if ((ix > nx - 1) .or. (iy > ny - 1) .or. (iz > nz - 1) .or. &
-        & (ix < 1) .or. (iy < 1) .or. (iz < 1)) then
-        newvals(ip) = fill_value
-        CYCLE
-    endif
+    ! the point is within the grid (checked above), but `hunt` returns n for a
+    ! point exactly on the upper boundary: use the last interval (then
+    ! xd = 1, i.e. the boundary value). Without this, the last column, row,
+    ! and layer of every print were empty.
+    ix = min(max(ix, 1), nx - 1)
+    iy = min(max(iy, 1), ny - 1)
+    iz = min(max(iz, 1), nz - 1)
 
     ! this follows bilinear/trilinear interpolation from Wikipedia:
 
@@ -562,12 +564,9 @@ subroutine point_cloud(xg, yg, zg, xi, yi, zi, sigma, image, weights, n_sigma, n
     double precision, parameter :: PI=4.D0 * DATAN(1.D0)
     double precision, parameter :: fact = 1 / (sqrt(2 * PI)) ! denominator of the gaussian
 
-    integer :: ix, iy, iz, istar, ix0, iy0, ix1, iy1, tick
+    integer :: ix, iy, iz, istar, ix0, iy0, ix1, iy1
 
-    double precision :: lower_bound(np), upper_bound(np), perc_progress
-
-    character*1 creturn
-    creturn = achar(13)  !  generate carriage return
+    double precision :: lower_bound(np), upper_bound(np)
 
     ! assure number of threads is up to date
     call set_threads()
@@ -578,9 +577,7 @@ subroutine point_cloud(xg, yg, zg, xi, yi, zi, sigma, image, weights, n_sigma, n
     image = 0.0
 
     ! loop through slices: since each thread fills one slice, we can have the image array be shared (no overwriting)
-    !$OMP PARALLEL NUM_THREADS(numthreads)  PRIVATE(ix, iy, iz, istar, ix0, ix1, iy0, iy1) SHARED(image, tick)
-    tick = 0
-    !$ if (omp_get_thread_num()==0) write(*, '(A, I3)') 'number of threads', omp_get_num_threads()
+    !$OMP PARALLEL NUM_THREADS(numthreads)  PRIVATE(ix, iy, iz, istar, ix0, ix1, iy0, iy1) SHARED(image)
     !$OMP DO SCHEDULE(STATIC)
     DO iz = 1, nz
 
@@ -607,132 +604,9 @@ subroutine point_cloud(xg, yg, zg, xi, yi, zi, sigma, image, weights, n_sigma, n
                 END DO
             END DO
         END DO
-
-        !progress bar
-        tick = tick + 1
-        perc_progress = (tick-1.0) / (nz - 1.0) * 100
-        if (mod(tick, 10) .eq. 0) then
-            write(*, "(A, F6.2, A)", ADVANCE='NO') creturn, perc_progress, '% complete'
-            call flush(6)
-        endif
-
     END DO
     !$OMP END  DO
     !$OMP END PARALLEL
-    write(*, '(A,A)') creturn, '100.00% complete'
-    !close(6)
 end subroutine point_cloud
-
-
-
-subroutine point_cloud_colored_slice(slice, alpha, alpha_mean, xg, yg, z, xi, yi, zi, sigma, weights, &
-    &n_sigma, nx, ny, np, nweights, ncol)
-    ! computes a slingle slice at height z within the grid xg, yg.
-    implicit none
-    integer, intent(in) :: nx, ny, np, n_sigma, nweights, ncol
-
-    ! the x, y, and z grid. Image will be computed on x-y-plane.
-    double precision, intent(in) :: xg(nx), yg(ny), z
-
-    ! the following sets default values for f2py
-    !f2py integer :: ncol = 1
-    !f2py double precision optional, intent(in) :: weights(np, nweights) = 1.0
-
-    ! for each of the `np` points, there is x, y, z positions, the size `sigma`
-    ! and the `nweights` number of weights to assign colors or alpha
-    double precision, intent(in) :: xi(np), yi(np), zi(np), sigma(np)
-    double precision, intent(in) :: weights(np, nweights)
-    
-    ! this will be the output
-    integer, intent(out) :: slice(nx, ny, ncol)
-    double precision, intent(out) :: alpha(nx, ny)
-    double precision, intent(out) :: alpha_mean
-    
-    ! for normalizing each pixel to a color, we use temp_max
-    double precision :: temp_max(nx, ny)
-    double precision :: temp_slice(nx, ny, nweights)
-
-    ! some constants
-    double precision, parameter :: PI=4.0 * DATAN(1D0)
-    double precision, parameter :: fact = 1 / (sqrt(2 * PI)) ! denominator of the gaussian
-
-    ! all the counters and indices
-    integer :: ix, iy, istar, ix0, iy0, ix1, iy1, icol
-    double precision :: gauss
-
-    ! the mask will be set to either include the last color (if it is like a regular color)
-    ! or wheter it will normalize all colors, except the last one (in case its an alpha transparency)
-    logical :: mask(nx, ny, nweights)
-
-    ! these show how far down and up a point can influence a slice
-    double precision :: lower_bound(np), upper_bound(np)
-
-    if ((ncol.ne.nweights).and.(ncol.ne.nweights-1)) then
-        stop 'weights and colors must have same length (=all are colors) or\n&
-            &len(weights) == len(colors)+1 (=last weight is treated as alpha)'
-    endif
-
-    ! assure number of threads is up to date
-    call set_threads()
-
-    lower_bound = zi - n_sigma * sigma
-    upper_bound = zi + n_sigma * sigma
-
-    temp_slice = 0.0
-
-    ! we set the mask such that the last entry (alpha) is ignored (unless all should be color-like)
-    mask = .true.
-    if (nweights .eq. ncol + 1) mask(:, :, nweights) = .false.
-
-    !$OMP PARALLEL NUM_THREADS(numthreads)  PRIVATE(ix, iy, istar, ix0, ix1, iy0, iy1, icol, gauss) &
-    !$OMP SHARED(lower_bound, upper_bound, sigma, weights, temp_slice, xg, yg, z, xi, yi, zi)
-    !$OMP DO SCHEDULE(STATIC)
-    ! find the lowest and highest indices of stars that may contribute
-    ! note: this might actually include stars outside of their n_sigma
-    ! contribution range
-    do istar = 1, np
-        if ((lower_bound(istar) .gt. z) .or. (upper_bound(istar) .lt. z)) then
-            cycle
-        endif
-    
-        ! find the bounds around the star where we might add density
-        call cutoff_range(xg, nx, xi(istar), n_sigma * sigma(istar), ix0, ix1)
-        call cutoff_range(yg, ny, yi(istar), n_sigma * sigma(istar), iy0, iy1)
-            
-        DO iy=iy0, iy1
-            DO ix=ix0, ix1
-                gauss = exp(- ( &
-                        (xg(ix) - xi(istar))**2  + &
-                        (yg(iy) - yi(istar))**2  + &
-                        (z      - zi(istar))**2  &
-                    ) / (2 * sigma(istar)**2)) * fact / sigma(istar)
-                ! several stars can overlap the same pixel: update atomically
-                ! (OMP ATOMIC only works on scalars, hence the loop)
-                DO icol = 1, nweights
-                    !$OMP ATOMIC
-                    temp_slice(ix, iy, icol) = temp_slice(ix, iy, icol) + weights(istar, icol) * gauss
-                END DO
-            END DO
-        END DO
-    END DO
-    !$OMP END  DO
-    !$OMP END PARALLEL
-
-    ! we normalize all `ncol` entries (i.e. not the last if ncol == nweights-1)
-    ! of each cell to a color space, so to [0 ... 255]
-    ! the maximum is taken only on the mask, so e.g. only 3 colors while the last
-    ! entry is kept a float
-    temp_max = MAXVAL(temp_slice, DIM=3, MASK=mask)
-    WHERE (temp_max==0) temp_max=1.0
-    DO icol = 1, ncol
-        slice(:, :, icol) = INT(255 * temp_slice(:, :, icol) / temp_max)
-    END DO
-    if (ncol .ne. nweights) then
-        alpha = temp_slice(:, :, nweights)
-        alpha_mean = SUM(alpha) / SIZE(alpha)
-    endif
-
-end subroutine point_cloud_colored_slice
-
 
 end module

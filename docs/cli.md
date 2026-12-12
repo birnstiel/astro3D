@@ -15,6 +15,28 @@ astro3d process data.npz slices --key density --norm lin --vmin 0 --vmax 1
 astro3d process data.npy slices --layers 0:100   # only the first 100 layers
 ```
 
+### Color from a second field
+
+With `--color-key`, a second field sets the color: the density sets how much material is
+printed, the second field (an array of an `.npz` file) its color, through a color map of
+mixtures of the materials (see {func}`astro3d.colors.printable_cmap`):
+
+```bash
+astro3d process data.npz slices --key density --color-key temperature --color-norm log
+```
+
+### Particles
+
+Particles (e.g. SPH) are deposited onto a grid first (see
+{func}`astro3d.point_cloud.particles_to_grid`). They are read from an `.npz` file with the
+arrays `x, y, z, hsml` (smoothing length) and any other fields, or from a `.csv` file
+whose first line names the columns:
+
+```bash
+astro3d process shocks_mfm slices --color-key mach --grid-n 400 --vmin 3e3 --vmax 3e5 \
+    --fill 0.4 --color-norm log --cmin 1.3 --cmax 10
+```
+
 ## Inspecting: `astro3d info`
 
 Prints the size and the colors of a stack, with the fraction of voxels of each color:
