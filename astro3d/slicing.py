@@ -58,7 +58,7 @@ def density2color(iz, z2, f_interp, coords, norm, path, levels=None, sigmas=None
          If a value is negative, method A is used for just that color.
 
     With several fields (`f_interp` and `norm` are lists), method A is used for
-    each field: the color density has one channel per field.
+    each field: the color density has one channel per field (method D of `makeslice`).
 
     The normalized density is `norm(density)`, which should map the density
     to [0 ... 1]. To do the inverse, for example to compute which density
@@ -392,7 +392,7 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
     If `f_color` is given, a second scalar field sets the color instead
     (method C below).
 
-    There are three methods (and method A for several fields):
+    There are four methods:
 
     A) a direct mapping of `normalized density -> color density`. No
        keywords need to be given to use this method.
@@ -414,7 +414,7 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
        color through the color map `cmap`. The layer is then dithered to the
        `materials` (see `colors.dither_to_materials`): each pixel is clear or
        one material, and the colors in between are mixed by dithering.
-    A with several fields) each field (e.g. gas and two dust species) is printed in
+    D) several densities: each field (e.g. gas and two dust species) is printed in
        its own material: `f_interp` and `norm` are lists with one entry per field,
        `fill` and `colors` have one entry per field. The normalized density
        of field k times `fill[k]` is the fraction of voxels of material k. All
@@ -680,7 +680,7 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=940, output_dir='slices
     With `color_data`, the density sets the amount of material and
     `color_data` (on the same grid) its color, see `makeslice` method C.
     With several fields (e.g. gas and two dust species), each field is
-    printed in its own material, see `makeslice` "A with several fields"::
+    printed in its own material, see `makeslice` method D::
 
         process({'gas': gas, 'dust1': dust1, 'dust2': dust2}, height=5,
                 norm=[LogNorm(1e-3, 1), LogNorm(1e-5, 1e-2), LogNorm(1e-5, 1e-2)],
