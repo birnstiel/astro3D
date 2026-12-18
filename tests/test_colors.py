@@ -295,22 +295,26 @@ def test_add_logo_dithered(logo_stack):
 
 @pytest.mark.parametrize('plane', ['xz', 'xy', 'yz'])
 def test_add_logo_clear_front(logo_stack, plane):
-    """with `clear_front`, the columns in front of the opaque part of the logo
-    are clear up to the outside of the stack (front = small y for 'xz',
-    large z for 'xy', large x for 'yz'); voxels next to the logo stay unchanged"""
+    """with `clear_front`, the whole rectangle of the image (also its transparent
+    part) is clear in front of the logo, up to the outside of the stack (front =
+    small y for 'xz', large z for 'xy', large x for 'yz'); voxels beside the
+    rectangle stay unchanged"""
     before = logo_stack.imgs.copy()
     _add_logo(logo_stack, plane=plane, clear_front=True)
     is_clear = np.all(logo_stack.imgs == [255, 255, 255], -1)
     changed = np.any(logo_stack.imgs != before, -1)
-    # columns of the opaque left part of the logo: clear all the way to the front
+    # the image rectangle is 10 x 8 voxels at (5, 5): the logo's first axis 5:15, second 5:13
     if plane == 'xz':
-        front, outside = is_clear[5:10, :5, 5:13], changed[5:10, :5, 13:]
+        front = is_clear[5:15, :5, 5:13]
+        beside = [changed[15:, :5], changed[:5, :5], changed[:, :5, 13:], changed[:, :5, :5]]
     elif plane == 'xy':
-        front, outside = is_clear[5:10, 5:13, 7:], changed[5:10, 13:, 7:]
+        front = is_clear[5:15, 5:13, 7:]
+        beside = [changed[15:, :, 7:], changed[:5, :, 7:], changed[:, 13:, 7:], changed[:, :5, 7:]]
     else:
-        front, outside = is_clear[7:, 5:10, 5:13], changed[7:, 5:10, 13:]
+        front = is_clear[7:, 5:15, 5:13]
+        beside = [changed[7:, 15:], changed[7:, :5], changed[7:, :, 13:], changed[7:, :, :5]]
     assert np.all(front)
-    assert not np.any(outside)                          # only in front of the logo
+    assert not any(np.any(b) for b in beside)
 
 
 def test_add_logo_needs_clear():

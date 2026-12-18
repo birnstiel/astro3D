@@ -811,8 +811,9 @@ class IStack(object):
             transparent color of the stack (`self.colors[self.empty_indices[0]]`).
         clear_front : bool
             if True, the material in front of the logo is made transparent (`clear`),
-            so that nothing blocks the view onto it. This only affects the columns
-            covered by the logo. "Front" is the side seen in `three_views`:
+            so that nothing blocks the view onto it: the whole rectangle of the
+            image (also where the image is transparent), from the logo to the
+            outside of the stack. "Front" is the side seen in `three_views`:
             small y for `plane='xz'` (front), large z for `'xy'` (top),
             large x for `'yz'` (right).
         """
@@ -881,15 +882,14 @@ class IStack(object):
 
             if clear_front:
                 # the region between the logo and the outside, on the viewing
-                # side, and the logo's footprint in it (as boolean array)
-                footprint = alpha_mask[..., 0] == 255
+                # side, across the whole rectangle of the image
                 if plane == 'xz':
                     front = self.imgs[x0:x1, :y0, z0:z1]
                 elif plane == 'xy':
                     front = self.imgs[x0:x1, y0:y1, z1:]
                 elif plane == 'yz':
                     front = self.imgs[x1:, y0:y1, z0:z1]
-                front[np.broadcast_to(footprint, front.shape[:3])] = np.asarray(clear)[:3]
+                front[...] = np.asarray(clear)[:3]
         finally:
             self._imgs.flags.writeable = False
         self.reset()
