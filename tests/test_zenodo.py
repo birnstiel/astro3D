@@ -205,6 +205,28 @@ def test_read_section_retries(fits_file, monkeypatch, capsys):
         datasets._retry(broken, 2, 'reading')
 
 
+@pytest.mark.parametrize('headers, expected', [({'Retry-After': '30'}, 30.0), (None, 60), ({'Retry-After': 'soon'}, 60)])
+def test_retry_rate_limit(monkeypatch, headers, expected):
+    """after HTTP 429 (too many requests), it waits as long as the server asks, else a minute"""
+    waits = []
+    monkeypatch.setattr(datasets.time, 'sleep', waits.append)
+
+    class TooMany(Exception):
+        status = 429
+
+    err = TooMany('429')
+    err.headers = headers
+    calls = []
+
+    def limited():
+        calls.append(1)
+        if len(calls) < 2:
+            raise err
+        return 42
+    assert datasets._retry(limited, 5, 'reading') == 42
+    assert waits == [expected]
+
+
 def test_fits_axes(fits_file):
     """coordinates from the header, in numpy axis order"""
     with datasets.open_fits('123', 'map.fits') as hdul:

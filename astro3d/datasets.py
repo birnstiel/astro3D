@@ -291,7 +291,9 @@ def _fits():
 
 
 def _retry(func, retries, what):
-    """call `func()`, retrying after network errors (with increasing waits)"""
+    """call `func()`, retrying after network errors (with increasing waits);
+    after too many requests (HTTP 429, Zenodo allows about 130 per minute),
+    it waits as long as the server asks (`Retry-After`, else a minute)"""
     for attempt in range(retries + 1):
         try:
             return func()
@@ -299,6 +301,11 @@ def _retry(func, retries, what):
             if attempt == retries:
                 raise
             wait = 2 ** attempt
+            if getattr(err, 'status', None) == 429:
+                try:
+                    wait = max(wait, float((getattr(err, 'headers', None) or {}).get('Retry-After', 60)))
+                except (TypeError, ValueError):
+                    wait = max(wait, 60)
             print(f'{what} failed ({type(err).__name__}: {err}), retrying in {wait} s', file=sys.stderr)
             time.sleep(wait)
 
