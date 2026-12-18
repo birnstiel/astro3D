@@ -13,16 +13,18 @@ from tqdm.auto import tqdm
 
 from ._fortran import fmodule
 from .geometry import printer_grid
-from .colors import material_palette, printable_cmap, dither_to_materials, srgb_to_linear
+from .colors import material_palette, material_recipe, printable_cmap, dither_to_materials, srgb_to_linear
 
 
 def normalize(data, norm):
-    """Apply `norm` to `data` and return a plain array, NaN is replaced by 0.
+    """Apply `norm` to `data` and return a plain array in 0 ... 1, NaN is replaced by 0.
 
     For the common cases (`Normalize` and `LogNorm` with fixed limits and
     `clip=True`) this computes the result directly with numpy, which is
     faster than matplotlib's masked-array machinery and releases the GIL.
-    Any other norm is applied by matplotlib.
+    Any other norm is applied by matplotlib, and the result is clipped to
+    0 ... 1 (a norm without `clip=True` gives values outside, which the
+    dithering cannot reproduce: the excess spreads over the whole layer).
     """
     if type(norm) in (Normalize, LogNorm) and norm.clip and norm.scaled():
         lo, hi = norm.vmin, norm.vmax
@@ -33,7 +35,8 @@ def normalize(data, norm):
         out -= lo
         out /= hi - lo
     else:
-        out = np.array(norm(data))
+        out = np.ma.filled(norm(data), np.nan).astype(float)
+        np.clip(out, 0.0, 1.0, out=out)
     out[np.isnan(out)] = 0.0
     return out
 
@@ -54,6 +57,9 @@ def density2color(iz, z2, f_interp, coords, norm, path, levels=None, sigmas=None
        - `sigmas`: the width of the Gaussian region in normalized density.
          If a value is negative, method A is used for just that color.
 
+    With several fields (`f_interp` and `norm` are lists), method A is used for
+    each field: the color density has one channel per field.
+
     The normalized density is `norm(density)`, which should map the density
     to [0 ... 1]. To do the inverse, for example to compute which density
     corresponds to a normalized value of 0.4, use the inverse of the norm:
@@ -73,12 +79,14 @@ def density2color(iz, z2, f_interp, coords, norm, path, levels=None, sigmas=None
         slice index within `z2`
     z2 : array
         the new vertical coordinate array
-    f_interp : callable
-        the interpolation function taking the coordinates as a `(N, 3)` array (N points)
+    f_interp : callable | list of callables
+        the interpolation function taking the coordinates as a `(N, 3)` array (N points),
+        or one function per field
     coords : tuple
         the new grid `(x2, y2, z2)`, only `x2` and `y2` are used
-    norm : callable
-        the normalization function that maps density to 0...1
+    norm : callable | list of callables
+        the normalization function that maps density to 0...1 (one per field,
+        or one for all)
     path : str | Path | None
         the folder into which to store the image, if None, don't write it out
     levels : array, optional
@@ -94,7 +102,8 @@ def density2color(iz, z2, f_interp, coords, norm, path, levels=None, sigmas=None
     -------
     numpy.ndarray
         normalized color density (0.0 ... 1.0), i.e. how much color should be
-        printed where, of shape `(ny, nx, N_colors)` for method B
+        printed where, of shape `(ny, nx, N_colors)` for method B and
+        `(ny, nx, N_fields)` for several fields
     """
 
     if path is not None:
@@ -103,6 +112,21 @@ def density2color(iz, z2, f_interp, coords, norm, path, levels=None, sigmas=None
     # update coordinates - only last entry changes
     _x, _y, _ = coords
     coords2 = np.array(np.meshgrid(_x, _y, z2[iz])).squeeze().reshape(3, -1).T
+
+    if not callable(f_interp):
+        # several fields: method A for each field, one channel per field
+        if levels is not None:
+            raise ValueError('several fields (a list of `f_interp`) cannot be combined with `levels`')
+        norms = list(norm) if isinstance(norm, (list, tuple)) else [norm] * len(f_interp)
+        if len(norms) != len(f_interp):
+            raise ValueError(f'{len(f_interp)} fields, but {len(norms)} norms')
+        color_density = np.stack([normalize(f(coords2).reshape(len(_y), len(_x)), n)
+                                  for f, n in zip(f_interp, norms)], axis=-1)
+        if clip is not None:
+            if np.size(clip) != 2:
+                raise ValueError('with several fields, `clip` needs to be (lower, upper)')
+            color_density.clip(min=clip[0], max=clip[1], out=color_density)
+        return color_density
 
     # interpolate: note that we transpose as this is how the image will be safed
     new_layer = f_interp(coords2).reshape(len(_y), len(_x))
@@ -280,11 +304,15 @@ def layers2image(layer_dithered, path, iz, colors=None, f=None, bg=255):
         for each material (in `n_materials`), either
 
         - a single color (and an entry of `[1]` in the `f` array), or
-        - a list of colors (and mixing ratios in the `f` array) need to be given.
+        - a list of colors (and mixing ratios in the `f` array) need to be given, or
+        - print materials by letter (see `colors.material_recipe`): `'K'` is
+          VeroBlack, `'CY'` a 50/50 mix of cyan and yellow, `'CCY'` 2:1, or a
+          dict of fractions like `{'C': 0.6, 'M': 0.4}` (the entry in `f` is ignored).
 
         For example `colors = [[1,1,1], [[1, 0, 0], [0, 1, 0]]]`, and `f=[[1], [0.2, 0.8]]`
         will assign white to the first material and will dither the second material with 20%
-        red and 80% green.
+        red and 80% green. `colors = ['K', 'CY']` prints the first material in black
+        and the second in green (cyan and yellow voxels).
     f : list, optional
         mixing ratio for each color, see above
 
@@ -302,7 +330,13 @@ def layers2image(layer_dithered, path, iz, colors=None, f=None, bg=255):
         colors = np.linspace(0.0, 1.0, n_level)[:, None] * np.ones(3)[None, :]
         colors = (255 * colors).astype(int)
     if f is None:
-        f = np.ones(n_level)
+        f = np.ones(max(n_level, len(colors)))
+    # material letters (e.g. 'CY') -> the colors of the materials and their fractions
+    if any(isinstance(c, (str, dict)) for c in colors):
+        colors, f = list(colors), list(f) + [1.0] * (len(colors) - len(f))
+        for k, c in enumerate(colors):
+            if isinstance(c, (str, dict)):
+                colors[k], f[k] = material_recipe(c)
 
     # now replace the colors
     # 1. material index of each pixel: 0 = empty, k = k-th material.
@@ -358,7 +392,7 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
     If `f_color` is given, a second scalar field sets the color instead
     (method C below).
 
-    There are three methods:
+    There are three methods (and method A for several fields):
 
     A) a direct mapping of `normalized density -> color density`. No
        keywords need to be given to use this method.
@@ -380,6 +414,13 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
        color through the color map `cmap`. The layer is then dithered to the
        `materials` (see `colors.dither_to_materials`): each pixel is clear or
        one material, and the colors in between are mixed by dithering.
+    A with several fields) each field (e.g. gas and two dust species) is printed in
+       its own material: `f_interp` and `norm` are lists with one entry per field,
+       `fill` and `colors` have one entry per field. The normalized density
+       of field k times `fill[k]` is the fraction of voxels of material k. All
+       fields are dithered together, each voxel gets at most one material: where
+       the fields overlap, they share the voxels (as long as the fractions add
+       up to at most 1, each keeps its fraction).
 
     The normalized density is `norm(density)`, which should map the density
     to [0 ... 1]. To do the inverse, for example to compute which density
@@ -400,12 +441,14 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
         slice index within `z2`
     z2 : array
         the new vertical coordinate array
-    f_interp : callable
-        the interpolation function taking the coordinates as a `(N, 3)` array (N points)
+    f_interp : callable | list of callables
+        the interpolation function taking the coordinates as a `(N, 3)` array
+        (N points), or a list with one function per field
     coords : tuple
         the new grid `(x2, y2, z2)`, only `x2` and `y2` are used
-    norm : callable
-        the normalization function that maps density to 0...1
+    norm : callable | list of callables
+        the normalization function that maps density to 0...1 (one per field,
+        or one for all)
     path : str | Path | None
         the folder into which to store the image, if None, don't write it out
     levels : array, optional
@@ -468,6 +511,8 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
         the image of shape `(ny, nx, 3)`
     """
     if f_color is not None:
+        if not callable(f_interp):
+            raise ValueError('several fields cannot be combined with a color field (`f_color`)')
         if levels is not None or streamlines is not None:
             raise ValueError('`levels` and `streamlines` cannot be combined with a color field (`f_color`)')
         return _makeslice_color(iz, z2, f_interp, f_color, coords, norm, color_norm, path,
@@ -586,6 +631,41 @@ def makeslice_from_colordensity(path, color_density, iz, fill=1.0, colors=None, 
     return layer_dithered, im
 
 
+def _make_norm(norm, data, vmin, vmax):
+    """A norm with fixed limits for `data`: `norm` can be a norm (copied, so that
+    the user's norm is not modified), 'lin', 'log', or None (log).
+    Priority for the limits: `vmin`/`vmax`, then the limits of the norm, then
+    defaults derived from the data (`vmax` = next power of 10, `vmin` = vmax / 100)."""
+    if norm is None or isinstance(norm, str):
+        if norm in ['lin', 'linear']:
+            print('using linear norm ', end='')
+            norm = Normalize(clip=True)
+        elif norm in ['log', 'logarithmic']:
+            print('using logarithmic norm ', end='')
+            norm = LogNorm(clip=True)
+        elif norm is None:
+            print('no norm given, using logarithmic norm ', end='')
+            norm = LogNorm(clip=True)
+        else:
+            raise ValueError(
+                'norm is not a valid input argument for normalization')
+    else:
+        norm = copy.copy(norm)
+
+    if vmax is None:
+        vmax = norm.vmax if norm.vmax is not None else 10**np.ceil(
+            np.log10(np.nanmax(data)))
+    if vmin is None:
+        vmin = norm.vmin if norm.vmin is not None else 1e-2 * vmax
+
+    # set the limits explicitly: otherwise matplotlib would autoscale
+    # the norm on the first slice only
+    norm.vmin = vmin
+    norm.vmax = vmax
+    print(f'{type(norm).__name__} from {vmin:.2g} to {vmax:.2g}')
+    return norm
+
+
 def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=940, output_dir='slices',
             norm=None, fill=1.0, n_threads=None, vmin=None, vmax=None, iz=None, x=None, y=None, z=None,
             levels=None, sigmas=None, clip=None, colors=None, f=None, bg=255,
@@ -599,11 +679,18 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=940, output_dir='slices
     and `streamlines` can be added as an extra material (see `makeslice`).
     With `color_data`, the density sets the amount of material and
     `color_data` (on the same grid) its color, see `makeslice` method C.
+    With several fields (e.g. gas and two dust species), each field is
+    printed in its own material, see `makeslice` "A with several fields"::
+
+        process({'gas': gas, 'dust1': dust1, 'dust2': dust2}, height=5,
+                norm=[LogNorm(1e-3, 1), LogNorm(1e-5, 1e-2), LogNorm(1e-5, 1e-2)],
+                fill=[0.1, 0.5, 0.5], colors=['K', 'C', 'MY'])
 
     Parameters
     ----------
-    data : numpy array
-        3D data set
+    data : numpy array | dict | list
+        3D data set, or several 3D data sets on the same grid (a dict by name,
+        or a list), each printed in its own material
     height : int, optional
         height of the cube in cm, by default 10
     dpi_x : int, optional
@@ -619,21 +706,26 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=940, output_dir='slices
     norm : norm or None or str, optional
         use the given norm,
         or a log norm if set to 'log' or None
-        or linear norm if set to 'lin', by default None
+        or linear norm if set to 'lin', by default None.
+        Several fields: one norm for all, or one per field (list, or dict by name)
     fill : float | array, optional
-        filling factor (of each color), default 1.0
+        filling factor (of each color, or of each field), default 1.0
     n_threads : None or int, optional
         number of slices computed in parallel (threads), by default None
         which uses all CPU cores. Use 1 for serial processing.
     vmin : None or float, optional
-        minimum value if norm is not given, by default None
+        minimum value if norm is not given, by default None (several fields:
+        one for all, or one per field)
     vmax : None or float, optional
-        maximum value if norm is not given, by default None
+        maximum value if norm is not given, by default None (several fields:
+        one for all, or one per field)
     iz : None or int or int-array, optional
         if int/int array is given, only this/these slice index/indices are produced, by default None
     levels, sigmas, clip, colors, f, bg, streamlines, radius : optional
         passed to `makeslice`, see there. The coordinates of `streamlines`
-        are in the same units as `x`, `y`, `z`.
+        are in the same units as `x`, `y`, `z`. Colors can be given as
+        material letters, e.g. `['K', 'CY']` (see `layers2image`), and with
+        several fields also as a dict by name.
     color_data : numpy array, optional
         a second 3D field on the same grid as `data` that sets the color
     color_norm : norm, optional
@@ -645,75 +737,90 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=940, output_dir='slices
     Raises
     ------
     ValueError
-        if norm is invalid string
+        if norm is an invalid string, or for inconsistent fields, norms, or colors
     """
 
-    # define the norm. Priority for the limits: arguments `vmin`/`vmax`,
-    # then the limits of a given norm, then defaults derived from the data.
-
-    if norm is None or isinstance(norm, str):
-
-        if norm in ['lin', 'linear']:
-            print('using linear norm ', end='')
-            norm = Normalize(clip=True)
-        elif norm in ['log', 'logarithmic']:
-            print('using logarithmic norm ', end='')
-            norm = LogNorm(clip=True)
-        elif norm is None:
-            print('no norm given, using logarithmic norm ', end='')
-            norm = LogNorm(clip=True)
-        else:
-            raise ValueError(
-                'norm is not a valid input argument for normalization')
+    # several fields (a dict or list of 3D arrays): one channel (material) per field
+    names = None
+    if isinstance(data, dict):
+        names, fields = list(data), list(data.values())
+    elif isinstance(data, (list, tuple)):
+        fields = list(data)
+        names = [f'field {i}' for i in range(len(fields))]
     else:
-        # copy, so that we do not modify the user's norm
-        norm = copy.copy(norm)
+        fields = [data]
+    shape = np.shape(fields[0])
+    if any(np.shape(fld) != shape for fld in fields):
+        raise ValueError(f'all fields need the same shape, got {[np.shape(fld) for fld in fields]}')
 
-    if vmax is None:
-        vmax = norm.vmax if norm.vmax is not None else 10**np.ceil(
-            np.log10(data.max()))
-    if vmin is None:
-        vmin = norm.vmin if norm.vmin is not None else 1e-2 * vmax
+    if names is None:
+        norms = [_make_norm(norm, fields[0], vmin, vmax)]
+    else:
+        if levels is not None or color_data is not None:
+            raise ValueError('several fields cannot be combined with `levels` or `color_data`')
 
-    # set the limits explicitly: otherwise matplotlib would autoscale
-    # the norm on the first slice only
-    norm.vmin = vmin
-    norm.vmax = vmax
+        def per_field(value, what):
+            """one value for all fields, or one per field (list, or dict by name)"""
+            if isinstance(value, dict):
+                missing = set(names) - set(value)
+                if missing:
+                    raise ValueError(f'`{what}` has no entry for {sorted(missing)}')
+                return [value[n] for n in names]
+            if isinstance(value, (list, tuple, np.ndarray)):
+                if len(value) != len(fields):
+                    raise ValueError(f'{len(fields)} fields, but {len(value)} entries in `{what}`')
+                return list(value)
+            return [value] * len(fields)
 
-    print(f'{type(norm).__name__} from {vmin:.2g} to {vmax:.2g}')
+        norms = []
+        for name, fld, nrm, lo, hi in zip(names, fields, per_field(norm, 'norm'),
+                                          per_field(vmin, 'vmin'), per_field(vmax, 'vmax')):
+            print(f'{name}: ', end='')
+            norms.append(_make_norm(nrm, fld, lo, hi))
+        fill = np.array(per_field(fill, 'fill'), dtype=float)
+        if isinstance(colors, dict):
+            colors = per_field(colors, 'colors')
+        if colors is not None and len(colors) < len(fields):
+            raise ValueError(f'{len(fields)} fields, but only {len(colors)} colors')
+        if fill.sum() > 1:
+            print(f'note: the fill factors add up to {fill.sum():.2g}: where all fields are dense, '
+                  'they share the voxels')
 
     # create original grid and interpolation function
 
-    x = np.arange(data.shape[0]) if x is None else np.asarray(x, dtype=float)
-    y = np.arange(data.shape[1]) if y is None else np.asarray(y, dtype=float)
-    z = np.arange(data.shape[2]) if z is None else np.asarray(z, dtype=float)
+    x = np.arange(shape[0]) if x is None else np.asarray(x, dtype=float)
+    y = np.arange(shape[1]) if y is None else np.asarray(y, dtype=float)
+    z = np.arange(shape[2]) if z is None else np.asarray(z, dtype=float)
 
     # the fortran interpolation needs double precision in fortran order;
     # convert once here, otherwise f2py copies the full array for every slice
-    data = np.asfortranarray(data, dtype=np.float64)
+    fields = [np.asfortranarray(fld, dtype=np.float64) for fld in fields]
 
-    def f_interp(coords):
-        return fmodule.interpolate(x, y, z, data, coords)
+    def interpolator(values):
+        return lambda coords: fmodule.interpolate(x, y, z, values, coords)
+
+    if names is None:
+        f_interp, norm = interpolator(fields[0]), norms[0]
+    else:
+        f_interp, norm = [interpolator(fld) for fld in fields], norms
 
     f_color = None
     if color_data is not None:
-        if np.shape(color_data) != data.shape:
-            raise ValueError(f'`color_data` needs the same shape as `data` {data.shape}')
+        if np.shape(color_data) != shape:
+            raise ValueError(f'`color_data` needs the same shape as `data` {shape}')
         color_data = np.asfortranarray(color_data, dtype=np.float64)
         if color_norm is None:
             color_norm = Normalize(np.nanmin(color_data), np.nanmax(color_data), clip=True)
         print(f'color: {type(color_norm).__name__} from {color_norm.vmin:.3g} to {color_norm.vmax:.3g}')
-
-        def f_color(coords):
-            return fmodule.interpolate(x, y, z, color_data, coords)
+        f_color = interpolator(color_data)
 
     # the printer grid spans the same range as the data grid
     x2, y2, z2 = printer_grid(x, y, z, height, dpi_x=dpi_x, dpi_y=dpi_y, dpi_z=dpi_z)
     coords = (x2, y2, z2)
     n_x, n_y, n_z = len(x2), len(y2), len(z2)
 
-    print(
-        f'original data: {data.shape[0]} x {data.shape[1]} x {data.shape[2]}')
+    print(f'original data: {shape[0]} x {shape[1]} x {shape[2]}'
+          + ('' if names is None else f', {len(fields)} fields ({", ".join(names)})'))
     print(f'interpolation to: {n_x} x {n_y} x {n_z}')
     print(
         f'print size: {n_x * 2.54 / dpi_x:.2f} x {n_y * 2.54 / dpi_y:.2f} x {n_z * 2.54 / dpi_z:.2f} cm')

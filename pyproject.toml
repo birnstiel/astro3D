@@ -14,6 +14,10 @@ license = { file = 'LICENSE' }
 requires-python = '>=3.10'
 dependencies = ['numpy', 'scipy', 'matplotlib', 'tqdm', 'Pillow', 'imageio', 'pooch']
 
+[project.optional-dependencies]
+# FITS files (`astro3d.datasets.open_fits`), also read in parts over the web
+fits = ['astropy', 'fsspec', 'aiohttp']
+
 [tool.pytest.ini_options]
 testpaths = ['tests']
 # downloads are tested separately (`pytest -m network`, see .github/workflows/data.yml)

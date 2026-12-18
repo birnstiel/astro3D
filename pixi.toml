@@ -14,6 +14,10 @@ tqdm = ">=4.70"
 pillow = ">=13.0"
 imageio = ">=2.38"
 pooch = "*"
+# optional (pyproject: astro3d[fits]): FITS files, also read in parts over the web
+astropy = "*"
+fsspec = "*"
+aiohttp = "*"
 
 # build tools: compilers come from conda-forge, no system gfortran needed
 meson-python = ">=0.22"

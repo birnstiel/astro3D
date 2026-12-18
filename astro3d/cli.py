@@ -1,12 +1,15 @@
-"""Command line interface: `astro3d process`, `astro3d view`, `astro3d info`.
+"""Command line interface: `astro3d process`, `astro3d view`, `astro3d info`, `astro3d fetch`.
 
 Examples::
 
     astro3d process turbulentbox slices --height 5 --vmin 1e-2
     astro3d process shocks_mfm slices --color-key mach --grid-n 400 --vmin 3e3 --vmax 3e5 \\
         --fill 0.4 --color-norm log --cmin 1.3 --cmax 10
+    astro3d process disk.npz slices --key gas dust1 dust2 --colors K C MY --fill 0.1 0.5 0.5
     astro3d info slices
     astro3d view slices --empty 255,255,255
+    astro3d fetch 10.5281/zenodo.10658339              # list the files of a Zenodo record
+    astro3d fetch 10.5281/zenodo.10658339 readme.md
 
 Run `astro3d COMMAND --help` for all options.
 """
@@ -45,8 +48,21 @@ def _load_npz(path, key, option='--key'):
 def _load_data(path, key=None, color_key=None):
     """Load a 3D array (and a color field) from a .npy or .npz file.
 
+    `key` is a list of array names (or None): several names give a dict of
+    arrays, each printed in its own material.
     Returns `data, color_data` (`color_data` is None without `color_key`).
     """
+    if key is not None and len(key) > 1:
+        if path.suffix != '.npz':
+            raise SystemExit('error: several --key need an .npz file')
+        if color_key is not None:
+            raise SystemExit('error: several --key cannot be combined with --color-key')
+        data = {k: _load_npz(path, k) for k in key}
+        for k, v in data.items():
+            if v.ndim != 3:
+                raise SystemExit(f'error: {k} needs to be 3D, but has the shape {v.shape}')
+        return data, None
+    key = None if key is None else key[0]
     if path.suffix == '.npz':
         data = _load_npz(path, key)
         color = None if color_key is None else _load_npz(path, color_key, '--color-key')
@@ -110,6 +126,18 @@ def _parse_color(text):
     return values
 
 
+def _parse_material(text):
+    """'CY' -> 'CY' (material letters), '255,0,0' -> [255, 0, 0]"""
+    return _parse_color(text) if ',' in text else text.upper()
+
+
+def _one_or_list(values):
+    """None -> None, [x] -> x, [x, y] -> [x, y] (one value for all fields, or one per field)"""
+    if values is None or len(values) > 1:
+        return values
+    return values[0]
+
+
 def _layers(text):
     """'0:100' -> range(0, 100), '5' -> [5]"""
     if ':' in text:
@@ -130,17 +158,30 @@ def cmd_process(args):
         data, color_data = _load_data(path, args.key, args.color_key)
 
     norms = {'log': LogNorm, 'lin': Normalize}
-    norm = norms[args.norm](vmin=args.vmin, vmax=args.vmax, clip=True)
+    vmin, vmax, fill = _one_or_list(args.vmin), _one_or_list(args.vmax), _one_or_list(args.fill)
+    if isinstance(data, dict):
+        n = len(data)
+        if args.colors is not None and len(args.colors) != n:
+            raise SystemExit(f'error: {n} arrays, but {len(args.colors)} colors (--colors needs one per array)')
+        for name, values in [('--fill', args.fill), ('--vmin', args.vmin), ('--vmax', args.vmax)]:
+            if values is not None and len(values) not in (1, n):
+                raise SystemExit(f'error: {n} arrays, but {len(values)} {name[2:]} ({name} needs 1 or {n} values)')
+        norm = args.norm  # one norm per field, limits from vmin/vmax or the data
+    else:
+        if any(isinstance(v, list) for v in (vmin, vmax, fill)):
+            raise SystemExit('error: several values of --vmin, --vmax, --fill need several --key')
+        norm = norms[args.norm](vmin=vmin, vmax=vmax, clip=True)
+        vmin = vmax = None
     color = {}
     if color_data is not None:
-        vmin = np.nanmin(color_data) if args.cmin is None else args.cmin
-        vmax = np.nanmax(color_data) if args.cmax is None else args.cmax
-        color = dict(color_data=color_data, color_norm=norms[args.color_norm](vmin, vmax, clip=True),
+        cmin = np.nanmin(color_data) if args.cmin is None else args.cmin
+        cmax = np.nanmax(color_data) if args.cmax is None else args.cmax
+        color = dict(color_data=color_data, color_norm=norms[args.color_norm](cmin, cmax, clip=True),
                      cmap=args.cmap, materials=args.materials)
     x, y, z = grid
     process(data, height=args.height, dpi_x=args.dpi_x, dpi_y=args.dpi_y, dpi_z=args.dpi_z,
-            output_dir=args.output_dir, norm=norm, fill=args.fill, n_threads=args.threads,
-            iz=args.layers, x=x, y=y, z=z, **color)
+            output_dir=args.output_dir, norm=norm, vmin=vmin, vmax=vmax, fill=fill, n_threads=args.threads,
+            iz=args.layers, x=x, y=y, z=z, colors=args.colors, **color)
 
 
 def _read_stack(args):
@@ -188,6 +229,24 @@ def cmd_info(args):
     print(stack.color_table())
 
 
+def cmd_fetch(args):
+    from . import datasets
+
+    rec, url_name = datasets._parse_record(args.record)
+    if args.filename is None and url_name is None:
+        files = datasets.zenodo_files(rec)
+        width = max(len(k) for k in files)
+        print(f'files of Zenodo record {rec}:\n')
+        for name, info in files.items():
+            print(f'  {name:{width}s}  {datasets._size(info["size"]):>9s}')
+        return
+    try:
+        path = datasets.fetch_zenodo(rec, args.filename or url_name, confirm=True if args.yes else None)
+    except (ValueError, RuntimeError, OSError) as err:
+        raise SystemExit(f'error: {err}')
+    print(path)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='astro3d', description='3D printing astrophysical data.')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -208,12 +267,18 @@ def main(argv=None):
     p.add_argument('data', help='.npy, .npz (grid, or particles with x, y, z, hsml, ...), or .csv (particles) file, '
                    'or the name of an example data set (e.g. turbulentbox)')
     p.add_argument('output_dir', help='folder for the images (old slices in there are deleted)')
-    p.add_argument('--key', help='array to use from a .npz file')
+    p.add_argument('--key', nargs='+', help='array to use from a .npz file; several arrays (e.g. gas dust1 dust2) '
+                   'are each printed in their own material, see --colors')
     p.add_argument('--height', type=float, default=5, help='height of the print in cm (default: %(default)s)')
     p.add_argument('--norm', choices=['log', 'lin'], default='log', help='normalization (default: %(default)s)')
-    p.add_argument('--vmin', type=float, help='lower limit of the norm (default: vmax / 100)')
-    p.add_argument('--vmax', type=float, help='upper limit of the norm (default: from the data)')
-    p.add_argument('--fill', type=float, default=1.0, help='filling factor (default: %(default)s)')
+    p.add_argument('--vmin', type=float, nargs='+', help='lower limit of the norm (default: vmax / 100); '
+                   'several --key: one for all, or one per array')
+    p.add_argument('--vmax', type=float, nargs='+', help='upper limit of the norm (default: from the data)')
+    p.add_argument('--fill', type=float, nargs='+', default=[1.0], help='filling factor (default: 1); '
+                   'several --key: one for all, or one per array')
+    p.add_argument('--colors', type=_parse_material, nargs='+',
+                   help='several --key: the color of each array, as material letters (K = black, C, M, Y, '
+                   'W = white; mixtures like CY = green) or R,G,B')
     p.add_argument('--threads', type=int, help='number of threads (default: all cores)')
     p.add_argument('--layers', type=_layers, help='only these layers, e.g. 0:100 or 500')
     g = p.add_argument_group('color from a second field')
@@ -249,6 +314,14 @@ def main(argv=None):
     p.add_argument('--empty', type=_parse_color, nargs='+', help='mark these colors as transparent')
     printer_options(p)
     p.set_defaults(func=cmd_info)
+
+    p = sub.add_parser('fetch', help='list or download the files of a Zenodo record',
+                       description='Without FILENAME, list the files of a Zenodo record; otherwise download '
+                       'the file into the data folder (asks before downloading large files) and print its path.')
+    p.add_argument('record', help='record number, DOI (10.5281/zenodo.N) or Zenodo URL')
+    p.add_argument('filename', nargs='?', help='file to download')
+    p.add_argument('-y', '--yes', action='store_true', help='download large files without asking')
+    p.set_defaults(func=cmd_fetch)
 
     args = parser.parse_args(argv)
     args.func(args)

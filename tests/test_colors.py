@@ -23,12 +23,12 @@ def layer(rng):
     LogNorm(1e-3, 1, clip=False),         # not a fast path: uses matplotlib
 ])
 def test_normalize_matches_matplotlib(layer, norm):
-    """`image_stack.normalize` gives the same values as the matplotlib norm
-    (NaN -> 0) to round-off precision. Covers the fast numpy path (`LogNorm`,
-    `Normalize` with clip=True) and the fallback to matplotlib (other norms,
-    clip=False). The layer contains NaN, 0, negative values, and values outside
-    the limits."""
-    ref = np.array(norm(layer))
+    """`image_stack.normalize` gives the same values as the matplotlib norm,
+    clipped to 0 ... 1 (masked and NaN -> 0), to round-off precision. Covers the
+    fast numpy path (`LogNorm`, `Normalize` with clip=True) and the fallback to
+    matplotlib (other norms, clip=False). The layer contains NaN, 0, negative
+    values, and values outside the limits."""
+    ref = np.clip(np.ma.filled(norm(layer), np.nan).astype(float), 0, 1)
     ref[np.isnan(ref)] = 0.0
     np.testing.assert_allclose(image_stack.normalize(
         layer, norm), ref, rtol=1e-14, atol=0)

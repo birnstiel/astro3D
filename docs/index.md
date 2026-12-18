@@ -20,6 +20,7 @@ you can download and run yourself (the data is downloaded automatically).
 | [Analyzing the MHD image stack](examples/02-02_analyze_MHD.ipynb) | statistics and previews of a colored stack, a logo in threshold mode, mixing colors |
 | [Slicing particles in color](examples/03-01_slices_SPH.ipynb) | SPH particles: the density sets the amount of material, the Mach number the color; color maps of the printable colors |
 | [Analyzing the particle stack](examples/03-02_analyze_SPH.ipynb) | previews and 3D view of the colored stack |
+| [The 3D dust map from Zenodo](examples/04-01_slices_dust_map.ipynb) | data from any Zenodo record: listing files, reading a part of a 15.7 GB FITS file over the web, slicing |
 
 ```{toctree}
 :hidden:
@@ -40,6 +41,7 @@ examples/02-01_slices_MHD
 examples/02-02_analyze_MHD
 examples/03-01_slices_SPH
 examples/03-02_analyze_SPH
+examples/04-01_slices_dust_map
 ```
 
 ```{toctree}

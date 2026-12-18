@@ -450,6 +450,35 @@ def mix_materials(mixture):
     return linear_to_srgb(lin)
 
 
+def material_recipe(spec):
+    """The materials of a mixture and their fractions, for dithering (see `slicing.layers2image`).
+
+    Parameters
+    ----------
+    spec : str | dict | array
+        material letters (see `material_palette`), each letter counts once:
+        `'K'` is VeroBlack, `'CY'` half cyan and half yellow, `'CCY'` two parts
+        cyan and one part yellow; or fractions by letter, e.g. `{'C': 0.6, 'M': 0.4}`;
+        or an RGB color (used as it is)
+
+    Returns
+    -------
+    colors : numpy.ndarray
+        the RGB colors of the materials, shape `(n, 3)`
+    f : numpy.ndarray
+        their fractions (summing to 1), shape `(n,)`
+    """
+    if isinstance(spec, str):
+        letters = sorted(set(spec), key=spec.index)
+        spec = {m: spec.count(m) for m in letters}
+    if isinstance(spec, dict):
+        f = np.array(list(spec.values()), dtype=float)
+        if f.sum() <= 0 or np.any(f < 0):
+            raise ValueError(f'invalid fractions {spec}')
+        return material_palette(''.join(spec)), f / f.sum()
+    return np.array(spec, ndmin=2), np.ones(1)
+
+
 def linear_to_lab(lin):
     """linear light (0 ... 1) to CIELAB (D65): L* is the perceived lightness (0 ... 100)."""
     m = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])

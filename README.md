@@ -73,6 +73,7 @@ for every build (`pixi run docs` builds it locally):
 | `02-02_analyze_MHD` | inspecting the MHD image stack |
 | `03-01_slices_SPH` | particles: density sets the amount of material, the Mach number the color |
 | `03-02_analyze_SPH` | previews of the colored particle stack |
+| `04-01_slices_dust_map` | 3D dust map: reading part of a FITS file from any Zenodo record |
 
 ## Data
 

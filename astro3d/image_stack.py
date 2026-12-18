@@ -12,7 +12,7 @@ from .colors import (  # noqa: F401
     BaseYellow, BaseBlack, BaseWhite, base_palette, vero_palette, cmyk_palette,
     pack_colors, unpack_colors, check_colors, color_replace, _dither_rgba,
     dither_palette, dither_brighten, MATERIALS, srgb_to_linear, linear_to_srgb,
-    material_palette, mix_materials, printable_cmap, dither_to_materials, PRINTABLE_STOPS,
+    material_palette, mix_materials, material_recipe, printable_cmap, dither_to_materials, PRINTABLE_STOPS,
     linear_to_lab,
 )
 from .slicing import (  # noqa: F401
