@@ -382,7 +382,7 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
               levels=None, sigmas=None, fill=1.0,
               colors=None, f=None, bg=255, clip=None,
               streamlines=None, radius=None,
-              f_color=None, color_norm=None, cmap='printable', materials='CMY'):
+              f_color=None, color_norm=None, cmap='printable', materials=None):
     """    Compute one slice of the data (index `iz` within grid `z2`) and store it as
     a file `slice_{iz:04d}.png` in the folder `path`.
 
@@ -499,9 +499,10 @@ def makeslice(iz, z2, f_interp, coords, norm, path,
         or any matplotlib color map (colors outside of the printable range are
         approximated)
     materials : str | list, optional
-        method C: the print materials, by default `'CMY'`, see
-        `colors.material_palette`. `bg` is the color of the clear material,
-        so it must not be one of them.
+        method C: the print materials, see `colors.material_palette`. By
+        default those of the color map (`'printable_CMYW'` -> `'CMYW'`),
+        else `'CMY'`. `bg` is the color of the clear material, so it must not
+        be one of them: with white (`'W'`), use e.g. `bg=0` (black).
 
     Returns
     -------
@@ -542,11 +543,29 @@ def _interpolate_layer(f_interp, coords, z2, iz):
     return f_interp(points).reshape(len(_y), len(_x))
 
 
+def _cmap_materials(cmap, materials):
+    """the print materials for a color map: those in the name of a printable
+    map (`'printable_CMYW'` or `'printable_CMYW_r'` -> `'CMYW'`), else `'CMY'`.
+    Given materials must contain those of the map, otherwise its colors with
+    the missing materials could not be printed."""
+    name = cmap if isinstance(cmap, str) else getattr(cmap, 'name', '')
+    name = name[:-2] if name.endswith('_r') else name
+    needed = name[len('printable_'):] if name.startswith('printable_') else ''
+    needed = needed if needed and set(needed) <= set('CMYKW') else ''
+    if materials is None:
+        return needed or 'CMY'
+    if isinstance(materials, str) and not set(needed) <= set(materials):
+        raise ValueError(f'the color map {name!r} needs the materials {needed!r}, but `materials` '
+                         f'is {materials!r}; leave out `materials` to use those of the color map')
+    return materials
+
+
 def _makeslice_color(iz, z2, f_interp, f_color, coords, norm, color_norm, path,
-                     fill=1.0, cmap='printable', materials='CMY', bg=255):
+                     fill=1.0, cmap='printable', materials=None, bg=255):
     """method C of `makeslice`: density -> filling fraction, second field -> color"""
     if color_norm is None:
         raise ValueError('a color field needs a norm (`color_norm`) that maps it to 0 ... 1')
+    materials = _cmap_materials(cmap, materials)
     if isinstance(cmap, str):
         from matplotlib import colormaps
         # 'printable' matches the materials, so that the map uses only printed colors
@@ -670,7 +689,7 @@ def process(data, height=10, dpi_x=600, dpi_y=300, dpi_z=940, output_dir='slices
             norm=None, fill=1.0, n_threads=None, vmin=None, vmax=None, iz=None, x=None, y=None, z=None,
             levels=None, sigmas=None, clip=None, colors=None, f=None, bg=255,
             streamlines=None, radius=None,
-            color_data=None, color_norm=None, cmap='printable', materials='CMY'):
+            color_data=None, color_norm=None, cmap='printable', materials=None):
     """produce the image stack for 3D printing the given dataset
 
     Each slice is computed with `makeslice`: without `levels`, the

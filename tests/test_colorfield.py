@@ -117,6 +117,20 @@ def test_color_mode_errors(small_cube, tmp_path):
         image_stack.process(small_cube, **{**kw, 'color_data': small_cube[:-1]})
 
 
+@pytest.mark.parametrize('cmap', ['printable_CMYW', 'printable_CMYW_r', printable_cmap('CMYW')])
+def test_materials_from_cmap(small_cube, tmp_path, cmap):
+    """the materials follow the printable color map: `printable_CMYW` prints white
+    (with black as clear), a mismatch with given `materials` is an error"""
+    n = small_cube.shape[0]
+    xx = np.broadcast_to(np.arange(n)[:, None, None], small_cube.shape)
+    kw = dict(norm=Normalize(0, 1, clip=True), color_data=xx, color_norm=Normalize(0, n - 1), cmap=cmap, **SIZE)
+    image_stack.process(np.ones_like(small_cube), output_dir=tmp_path, bg=0, **kw)
+    imgs = np.array(list(_read(tmp_path).values()))
+    assert np.all(imgs == 255, axis=-1).mean() > 0.02  # white voxels at the end of the map
+    with pytest.raises(ValueError, match="needs the materials 'CMYW'"):
+        image_stack.process(np.ones_like(small_cube), output_dir=tmp_path, bg=0, materials='CMY', **kw)
+
+
 def test_particles_to_grid_single():
     """a single particle: the density integrates to 1, the mean field is its value"""
     grid, rho, means = image_stack.particles_to_grid([0.0], [0.0], [0.0], [0.4], fields={'m': [3.0]},

@@ -289,8 +289,9 @@ def main(argv=None):
     g.add_argument('--cmax', type=float, help='upper limit of the color norm (default: maximum)')
     g.add_argument('--cmap', default='printable',
                    help='color map: printable (mixtures of the materials) or a matplotlib name (default: %(default)s)')
-    g.add_argument('--materials', default='CMY',
-                   help='print materials: C, M, Y, W (white), K (black) (default: %(default)s)')
+    g.add_argument('--materials',
+                   help='print materials: C, M, Y, W (white), K (black) (default: those of '
+                   'the color map, e.g. CMYW for printable_CMYW, else CMY)')
     g.add_argument('--grid-n', type=int, default=256,
                    help='particles: grid points along the longest side (default: %(default)s)')
     printer_options(p)
